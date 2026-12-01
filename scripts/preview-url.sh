@@ -44,7 +44,8 @@ USAGE
   preview-url.sh --help
 
   --bypass  append the Vercel automation bypass parameters (needs the secret)
-  --probe   fetch the URL once before printing it; a 401/403 is reported as
+  --probe   fetch the URL once before printing it; requires curl and HTTP 200–399.
+            A 401/403 is reported as
             protection rather than returned, so the caller fails loudly instead
             of grading a login page
 
@@ -93,19 +94,20 @@ SHA=$(gh pr view "$PR" "${REPO_ARGS[@]}" --json headRefOid -q .headRefOid)
 # Try deployments via GraphQL / REST
 # 1) status checks with target URL
 try_checks() {
-  gh pr checks "$PR" "${REPO_ARGS[@]}" --json name,state,targetUrl,description 2>/dev/null \
-    | node -e '
+  local checks
+  checks=$(gh pr checks "$PR" "${REPO_ARGS[@]}" --json name,state,link,description 2>/dev/null) || return 1
+  printf '%s\n' "$checks" | node -e '
       let d=""; process.stdin.on("data",c=>d+=c); process.stdin.on("end",()=>{
         try {
           const arr=JSON.parse(d);
           for (const x of arr) {
-            const u=x.targetUrl||"";
+            const u=x.link||"";
             if (/vercel\.app|vercel\.com/i.test(u) && /preview|deployment/i.test(x.name+" "+(x.description||""))) {
               console.log(u); process.exit(0);
             }
           }
           for (const x of arr) {
-            const u=x.targetUrl||"";
+            const u=x.link||"";
             if (/https:\/\/.+\.vercel\.app/i.test(u)) { console.log(u); process.exit(0); }
           }
         } catch(e) {}
@@ -128,7 +130,7 @@ try_deployments() {
           process.stdout.write(ids.join("\n"));
         } catch(e) {}
       });
-    ' | while read -r id; do
+    ' | while IFS= read -r id || [[ -n "$id" ]]; do
         [[ -z "$id" ]] && continue
         # Only a successful status has a URL worth testing.
         url=$(gh api "repos/${full}/deployments/${id}/statuses" \
@@ -156,14 +158,18 @@ while [[ $(date +%s) -lt $deadline ]]; do
       [[ "$url" == *\?* ]] && sep='&'
       url="${url}${sep}x-vercel-protection-bypass=${VERCEL_AUTOMATION_BYPASS_SECRET}&x-vercel-set-bypass-cookie=true"
     fi
-    if [[ "$PROBE" -eq 1 ]] && command -v curl >/dev/null; then
-      code=$(curl -s -o /dev/null -w '%{http_code}' -L --max-time 30 "$url" || echo 000)
+    if [[ "$PROBE" -eq 1 ]]; then
+      command -v curl >/dev/null 2>&1 || die "curl required for --probe"
+      if ! code=$(curl -s -o /dev/null -w '%{http_code}' -L --max-time 30 "$url" 2>/dev/null); then
+        die "preview did not respond within 30s — do not grade an unreachable target"
+      fi
       case "$code" in
         401|403)
           die "preview is behind Vercel Deployment Protection (HTTP $code) — set VERCEL_AUTOMATION_BYPASS_SECRET and pass --bypass. A protected preview is a missing result, not a pass"
           ;;
-        000)
-          die "preview did not respond within 30s — do not grade an unreachable target"
+        [23][0-9][0-9]) ;;
+        *)
+          die "preview did not respond with HTTP 200–399 — do not grade an unreachable target"
           ;;
       esac
     fi
