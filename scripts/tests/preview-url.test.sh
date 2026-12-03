@@ -96,7 +96,7 @@ chmod +x "$BIN/gh" "$BIN/node" "$BIN/sleep" "$ROOT/curl-stub"
 DEPLOY_URL=https://first-preview.vercel.app
 CHECK_URL=https://check-preview.vercel.app
 LAST_URL=https://last-preview.vercel.app
-STATUS_QUERY='[.[] | select(.state == "success")] | .[0].environment_url // .[0].target_url // empty'
+STATUS_QUERY='.[0] | select(.state == "success") | .environment_url // .target_url // empty'
 CHECK_CALLS=$'pr view 376 -R fixture/repo --json headRefOid -q .headRefOid\npr checks 376 -R fixture/repo --json name,state,link,description'
 DEPLOY_CALLS="$CHECK_CALLS"$'\nrepo view -R fixture/repo --json nameWithOwner -q .nameWithOwner'
 DEPLOY_CALLS="$DEPLOY_CALLS"$'\n'"api repos/fixture/repo/deployments?sha=$FIXTURE_SHA&per_page=10"
@@ -191,9 +191,14 @@ done
 reset_case first
 run_case 'AC1 first qualifying URL wins' 0 "$DEPLOY_URL" "$FIRST_CALLS" ''
 
-reset_case newest-success
+reset_case stale-success
+echo '[{"id":101}]' > "$FIXTURE_DIR/deployments.json"
 printf '[{"state":"pending","environment_url":"https://pending.vercel.app"},{"state":"success","environment_url":"%s"},{"state":"success","environment_url":"https://older.vercel.app"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/101.json"
-run_case 'AC1 newest success wins' 0 "$DEPLOY_URL" "$FIRST_CALLS" ''
+run_case 'AC1 older success behind a newer pending status is not a preview' 1 '' "$FIRST_CALLS" 'no preview URL'
+
+reset_case latest-success
+printf '[{"state":"success","environment_url":"%s"},{"state":"failure","environment_url":"https://failed.vercel.app"},{"state":"success","environment_url":"https://older.vercel.app"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/101.json"
+run_case 'AC1 latest success wins' 0 "$DEPLOY_URL" "$FIRST_CALLS" ''
 
 reset_case checks-success
 printf '[{"name":"Preview deployment","state":"SUCCESS","link":"%s","targetUrl":"https://wrong.vercel.app"}]\n' "$CHECK_URL" > "$FIXTURE_DIR/checks.json"
@@ -202,6 +207,26 @@ run_case 'AC2 checks success' 0 "$CHECK_URL" "$CHECK_CALLS" ''
 reset_case checks-fallback-link
 printf '[{"name":"Other check","state":"SUCCESS","link":"%s"}]\n' "$CHECK_URL" > "$FIXTURE_DIR/checks.json"
 run_case 'AC2 secondary link filter' 0 "$CHECK_URL" "$CHECK_CALLS" ''
+
+for check_state in FAILURE PENDING SKIPPED missing; do
+  reset_case "checks-state-$check_state"
+  if [[ "$check_state" == missing ]]; then
+    printf '[{"name":"Preview deployment","link":"%s"}]\n' "$CHECK_URL" > "$FIXTURE_DIR/checks.json"
+  else
+    printf '[{"name":"Preview deployment","state":"%s","link":"%s"}]\n' "$check_state" "$CHECK_URL" > "$FIXTURE_DIR/checks.json"
+  fi
+  run_case "AC2 check state $check_state is not a preview" 0 "$DEPLOY_URL" "$FIRST_CALLS" ''
+done
+
+reset_case checks-success-after-failure
+printf '[{"name":"Preview deployment","state":"FAILURE","link":"https://failed.vercel.app"},{"name":"Other check","state":"SUCCESS","link":"%s"}]\n' "$CHECK_URL" > "$FIXTURE_DIR/checks.json"
+run_case 'AC2 failed check is skipped for a successful one' 0 "$CHECK_URL" "$CHECK_CALLS" ''
+
+for link in https://vercel.com/team/project/deployment https://example.com/x.vercel.app http://check-preview.vercel.app https://check-preview.vercel.app.example.com 'not a url'; do
+  reset_case "checks-link-${link//[^a-z.]/_}"
+  printf '[{"name":"Preview deployment","state":"SUCCESS","link":"%s"}]\n' "$link" > "$FIXTURE_DIR/checks.json"
+  run_case "AC2 details link $link is not a preview URL" 0 "$DEPLOY_URL" "$FIRST_CALLS" ''
+done
 
 reset_case checks-failure
 CHECKS_EXIT=1

@@ -100,16 +100,22 @@ try_checks() {
       let d=""; process.stdin.on("data",c=>d+=c); process.stdin.on("end",()=>{
         try {
           const arr=JSON.parse(d);
-          for (const x of arr) {
-            const u=x.link||"";
-            if (/vercel\.app|vercel\.com/i.test(u) && /preview|deployment/i.test(x.name+" "+(x.description||""))) {
-              console.log(u); process.exit(0);
+          // A check link is only usable when the check itself succeeded and the
+          // link is the preview host, not a dashboard or details page.
+          const passed=x=>String(x.state||"").toUpperCase()==="SUCCESS";
+          const direct=u=>{
+            try {
+              const p=new URL(u);
+              return p.protocol==="https:" && /\.vercel\.app$/i.test(p.hostname);
+            } catch(e) { return false; }
+          };
+          const usable=arr.filter(x=>passed(x) && direct(x.link||""));
+          for (const x of usable) {
+            if (/preview|deployment/i.test(x.name+" "+(x.description||""))) {
+              console.log(x.link); process.exit(0);
             }
           }
-          for (const x of arr) {
-            const u=x.link||"";
-            if (/https:\/\/.+\.vercel\.app/i.test(u)) { console.log(u); process.exit(0); }
-          }
+          if (usable.length) { console.log(usable[0].link); process.exit(0); }
         } catch(e) {}
         process.exit(1);
       });
@@ -132,9 +138,11 @@ try_deployments() {
       });
     ' | while IFS= read -r id || [[ -n "$id" ]]; do
         [[ -z "$id" ]] && continue
-        # Only a successful status has a URL worth testing.
+        # Only a deployment whose latest status is success has a URL worth
+        # testing. GitHub lists statuses newest first, so an older success
+        # behind a newer pending or failed status does not count.
         url=$(gh api "repos/${full}/deployments/${id}/statuses" \
-          --jq '[.[] | select(.state == "success")] | .[0].environment_url // .[0].target_url // empty' 2>/dev/null || true)
+          --jq '.[0] | select(.state == "success") | .environment_url // .target_url // empty' 2>/dev/null || true)
         if [[ -n "$url" && "$url" != "null" ]]; then
           echo "$url"
           return 0
