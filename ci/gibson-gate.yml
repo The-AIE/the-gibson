@@ -1,4 +1,4 @@
-# gibson-template-version: sha256:75c85188e1d20730acc929675d18d1affb3024f6dffda17014aba7c065f27f31
+# gibson-template-version: sha256:1e405b04b6798c2259fdb6c11c2304a10b12d69dbc6b37e314928d1eba0fc576
 # The Gibson — green gate + protected test-integrity CI (template)
 # Install as .github/workflows/gibson-gate.yml in the target repo (docs/13).
 # Fill <angle> placeholders from the repo's gate commands.

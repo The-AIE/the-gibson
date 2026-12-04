@@ -1,4 +1,4 @@
-# gibson-template-version: sha256:b7bdcd8d968369dcdb5b8c3a34b25aaad8728366a45eb1f57c4649ac000d2729
+# gibson-template-version: sha256:5b09cb8d8bc579a36e84f8dbc146f699721f3ddf56348f898a9501c3e7f94604
 # The Gibson — weekly historian sweep (docs/09)
 # Install as .github/workflows/retro.yml. Emits a markdown artifact of lesson
 # candidates; does not auto-commit to memory/ (historian agent or human applies).
