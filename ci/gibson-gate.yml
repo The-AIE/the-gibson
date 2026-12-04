@@ -41,7 +41,7 @@ jobs:
       contents: read
     steps:
       # fetch-depth: 0 — claim sensor diffs merge base vs HEAD (issue #55).
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -81,7 +81,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -295,7 +295,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout exact merge-base (base repository only)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository }}
           ref: ${{ needs.test-integrity-resolve.outputs.merge_base }}
@@ -366,7 +366,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout exact head SHA (named head repository, forks included)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ needs.test-integrity-resolve.outputs.head_repo }}
           ref: ${{ needs.test-integrity-resolve.outputs.head_sha }}
@@ -456,7 +456,7 @@ jobs:
 
       - name: Checkout merge-base only (trusted helper source)
         if: needs.test-integrity-resolve.result == 'success'
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository }}
           ref: ${{ needs.test-integrity-resolve.outputs.merge_base }}
