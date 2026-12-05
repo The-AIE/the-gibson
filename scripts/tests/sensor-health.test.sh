@@ -297,93 +297,73 @@ ac5_new_temp() {
 }
 
 ac5_eval() {
-  AC5_WF="$1" node --input-type=module <<'JS'
-import fs from "fs";
+  local parsed_steps
+  echo "ac5-evaluated $1"
+  # Compose without YAML type coercion so expressions retain their literal text.
+  if ! parsed_steps=$(python3 - "$1" "${2:-simulate}" <<'PY'
+import json
+import sys
+import yaml
 
-const wfPath = process.env.AC5_WF;
-if (!wfPath) {
-  console.log("ac5-error missing-path");
-  process.exit(2);
-}
-console.log(`ac5-evaluated ${wfPath}`);
+def fields(node):
+    if not isinstance(node, yaml.MappingNode):
+        raise ValueError("expected mapping")
+    result = {}
+    for key, value in node.value:
+        if not isinstance(key, yaml.ScalarNode) or key.value in result:
+            raise ValueError("invalid or duplicate mapping key")
+        result[key.value] = value
+    return result
 
-const AUDIT_NAME = "Audit sensors and upsert report issue #212";
+try:
+    with open(sys.argv[1], encoding="utf-8") as workflow:
+        jobs = fields(fields(yaml.compose(workflow))["jobs"])
+    job = fields(jobs["sensor-health"])
+    step_list = job["steps"]
+    if not isinstance(step_list, yaml.SequenceNode):
+        raise ValueError("expected step sequence")
+    forbid_soft = sys.argv[2] == "live"
+    if forbid_soft and "continue-on-error" in job:
+        raise ValueError("live-continue-on-error")
+    steps = []
+    for item in step_list.value:
+        step = fields(item)
+        if forbid_soft and "continue-on-error" in step:
+            raise ValueError("live-continue-on-error")
+        selected = {}
+        for key in ("name", "id", "uses", "if", "continue-on-error"):
+            if key in step:
+                value = step[key]
+                if not isinstance(value, yaml.ScalarNode):
+                    raise ValueError("non-scalar " + key)
+                if key == "if" and value.style in ("|", ">"):
+                    raise ValueError("multiline-if")
+                selected[key] = value.value
+        steps.append(selected)
+    print(json.dumps(steps))
+except (KeyError, ValueError, OSError, yaml.YAMLError) as error:
+    print("ac5-error", error)
+    sys.exit(2)
+PY
+  ); then
+    printf '%s\n' "$parsed_steps"
+    return 2
+  fi
+  AC5_STEPS="$parsed_steps" node --input-type=module <<'JS'
+const AUDIT_NAME = "Audit sensors and upsert report issue";
 const SELFGATE_NAME = "Self-gate false-red and feedback-time budgets (config/self-gate-health.v1.json)";
-const BACKLOG_NAME = "Classify backlog health and comment on #212";
-
-function unquote(value) {
-  const trimmed = value.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
-function cleanUses(value) {
-  const hash = value.indexOf(" #");
-  return unquote(hash === -1 ? value : value.slice(0, hash));
-}
+const BACKLOG_NAME = "Classify backlog health and comment on";
 
 function fail(message) {
   console.log(`ac5-error ${message}`);
   process.exit(2);
 }
 
-let text;
-try {
-  text = fs.readFileSync(wfPath, "utf8");
-} catch (error) {
-  fail(`unreadable ${error.message}`);
-}
-
-const steps = [];
-let current = null;
-
-function startStep() {
-  current = {
-    name: null,
-    id: null,
-    uses: null,
-    rawIf: null,
-    ifDup: false,
-    continueOnError: false,
-  };
-  steps.push(current);
-}
-
-function applyKey(key, value) {
-  if (key === "name") current.name = unquote(value);
-  else if (key === "id") current.id = unquote(value);
-  else if (key === "uses") current.uses = cleanUses(value);
-  else if (key === "if") {
-    if (current.rawIf != null || value === "|" || value === ">" || value === "|-" || value === ">-") {
-      current.ifDup = true;
-    }
-    current.rawIf = value.trim();
-    if (value === "|" || value === ">" || value === "|-" || value === ">-") current.rawIf = "MULTILINE";
-  } else if (key === "continue-on-error") {
-    const literal = unquote(value);
-    if (literal !== "true" && literal !== "false") fail("unsupported-continue-on-error");
-    current.continueOnError = literal === "true";
-  }
-}
-
-for (const line of text.split("\n")) {
-  const stepLine = line.match(/^      - (.*)$/);
-  if (stepLine) {
-    startStep();
-    const keyed = stepLine[1].match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-    if (keyed) applyKey(keyed[1], keyed[2]);
-    continue;
-  }
-  if (!current) continue;
-  // Step keys live at eight spaces. Indented run-block contents are ignored.
-  const keyed = line.match(/^        ([A-Za-z0-9_-]+):\s*(.*)$/);
-  if (keyed) applyKey(keyed[1], keyed[2]);
-}
+const steps = JSON.parse(process.env.AC5_STEPS).map((step) => {
+  const soft = step["continue-on-error"] ?? "false";
+  if (soft !== "true" && soft !== "false") fail("unsupported-continue-on-error");
+  return { ...step, rawIf: step.if, continueOnError: soft === "true" };
+});
 
 function roleOf(step) {
   if (step.uses && step.uses.startsWith("actions/checkout@")) return "checkout";
@@ -395,7 +375,6 @@ function roleOf(step) {
 
 function parseExpr(raw) {
   if (raw == null) return { kind: "implicit-success" };
-  if (raw === "MULTILINE") return { error: "multiline-if" };
   const wrapped = raw.match(/^\$\{\{\s*(.*?)\s*\}\}$/);
   if (!wrapped) return { error: `unsupported-wrapper:${raw}` };
   const parts = wrapped[1].trim().split("&&").map((part) => part.trim());
@@ -420,7 +399,6 @@ function parseExpr(raw) {
 }
 
 for (const step of steps) {
-  if (step.ifDup) fail("duplicate-step-if");
   const parsed = parseExpr(step.rawIf);
   if (parsed.error) fail(parsed.error);
   step.expr = parsed;
@@ -535,7 +513,7 @@ else
 fi
 
 set +e
-live_out=$(ac5_eval "$LIVE_WF")
+live_out=$(ac5_eval "$LIVE_WF" live)
 live_rc=$?
 set -e
 printf '%s\n' "$live_out"
@@ -594,10 +572,12 @@ ac5_mutate() {
     'backlog success()') target=2; replacement='        if: ${{ success() }}' ;;
     "always() && steps.checkout.outcome == 'success'")
       replacement="${EXACT_IF/!cancelled()/always()}" ;;
-    'audit continue-on-error'|'audit conditional continue-on-error')
+    'audit continue-on-error'|'audit quoted continue-on-error'|'audit conditional continue-on-error')
       replacement='        continue-on-error: true'
       if [[ "$name" == 'audit conditional continue-on-error' ]]; then
-        replacement='        continue-on-error: ${{ inputs.soft }}'
+        replacement='        continue-on-error: ${{ true }}'
+      elif [[ "$name" == 'audit quoted continue-on-error' ]]; then
+        replacement='        "continue-on-error": true'
       fi
       awk -v extra="$replacement" '
         { print }
@@ -682,6 +662,17 @@ ac5_reject_mutant "always() && steps.checkout.outcome == 'success'" 'ac5-error u
 ac5_reject_mutant 'backlog success()' 'ac5-matrix audit-fails self-gate=run backlog=skip job=failure'
 ac5_reject_mutant 'audit conditional continue-on-error' 'ac5-error unsupported-continue-on-error'
 ac5_reject_mutant 'audit continue-on-error' 'ac5-matrix audit-fails self-gate=run backlog=run job=success'
+
+ac5_reject_mutant 'audit quoted continue-on-error' 'ac5-matrix audit-fails self-gate=run backlog=run job=success'
+ac5_new_temp
+quoted_wf=$AC5_LAST_TEMP
+if ac5_mutate 'audit quoted continue-on-error' "$LIVE_WF" "$quoted_wf" &&
+   ! quoted_out=$(ac5_eval "$quoted_wf" live) &&
+   ac5_has "$quoted_out" "ac5-error live-continue-on-error"; then
+  ok "live workflow rejects a quoted continue-on-error key"
+else
+  bad "quoted continue-on-error escaped the live workflow policy"
+fi
 
 ac5_new_temp
 dup_wf=$AC5_LAST_TEMP
