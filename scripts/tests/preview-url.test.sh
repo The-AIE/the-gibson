@@ -416,6 +416,13 @@ BYPASS_SECRET=offline-canary
 run_case 'unidentified newer deployment blocks protected fallback' 1 '' "$FIRST_VERIFIED" 'no preview URL' --bypass
 eq 'unidentified replacement receives no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
 
+reset_case pending-dashboard
+echo '[{"state":"pending","target_url":"https://dashboard.example.test/project"}]' > "$FIXTURE_DIR/101.json"
+printf '[{"state":"success","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/102.json"
+BYPASS_SECRET=offline-canary
+run_case 'dashboard-only pending deployment blocks older success' 1 '' "$FIRST_VERIFIED" 'no preview URL' --bypass --probe
+eq 'dashboard-only replacement makes no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
+
 reset_case multiple-projects
 printf '[{"state":"success","environment_url":"","target_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/101.json"
 printf '[{"state":"success","environment_url":"","target_url":"%s"}]\n' "$LAST_URL" > "$FIXTURE_DIR/102.json"

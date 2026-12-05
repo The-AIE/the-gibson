@@ -1,4 +1,4 @@
-# gibson-template-version: sha256:c2fe8b2f3e23838d3a67980c42f4e8d4c23fef62e4390154e658064b7478fc68
+# gibson-template-version: sha256:953bba8ac28a61d74c82936a0ae36a0df914394cf7c5b561fd0382b7442e8f77
 # The Gibson — UX evaluation against Vercel preview (docs/07)
 # Install as .github/workflows/ux-eval.yml.
 #
@@ -85,7 +85,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
           GIBSON_EXPECTED_PREVIEW_SHA: ${{ github.event.pull_request.head.sha }}
-          VERCEL_TRUSTED_PREVIEW_ORIGIN: ${{ vars[format('VERCEL_PREVIEW_ORIGIN_{0}', github.event.pull_request.head.sha)] || vars.VERCEL_TRUSTED_PREVIEW_ORIGIN }}
+          VERCEL_TRUSTED_PREVIEW_ORIGIN: ${{ vars[format('VERCEL_PREVIEW_ORIGIN_{0}_{1}', github.event.pull_request.number, github.event.pull_request.head.sha)] || vars.VERCEL_TRUSTED_PREVIEW_ORIGIN }}
         run: |
           set -e
           echo "::add-mask::${VERCEL_AUTOMATION_BYPASS_SECRET:-__unset__}"

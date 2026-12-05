@@ -153,8 +153,10 @@ try_deployments() {
           if [[ -z "${VERCEL_TRUSTED_PREVIEW_ORIGIN:-}" && "$vercel_publisher" != true ]]; then continue; fi
           # An unidentifiable newer deployment cannot give way to an older success.
           [[ -n "$candidate" ]] || return 1
-          authorized=$(verified_url "$candidate") || continue
+          # A pending replacement may publish only a dashboard link. Its origin
+          # cannot establish that it is unrelated to the intended deployment.
           [[ "$state" == success ]] || return 1
+          authorized=$(verified_url "$candidate") || continue
           printf '%s\n' "$authorized"
           return 0
         fi
