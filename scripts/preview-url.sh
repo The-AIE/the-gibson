@@ -38,6 +38,8 @@ ENVIRONMENT
                                    then contains the secret — mask it before it
                                    reaches a log (`::add-mask::` in Actions) and
                                    never post it in a PR comment.
+  GIBSON_EXPECTED_PREVIEW_SHA      PR head from the trusted CI event. A stale run
+                                   stops before it can discover a deployment.
   VERCEL_TRUSTED_PREVIEW_ORIGIN    exact HTTPS origin supplied by trusted CI for
                                    this PR. Required with --bypass.
   CI                               when set, the default timeout is 300s rather
@@ -208,6 +210,9 @@ fi
 
 SHA=$(gh pr view "$PR" "${REPO_ARGS[@]}" --json headRefOid -q .headRefOid)
 [[ -n "$SHA" ]] || die "could not resolve head SHA for PR $PR"
+if [[ -n "${GIBSON_EXPECTED_PREVIEW_SHA:-}" && "$SHA" != "$GIBSON_EXPECTED_PREVIEW_SHA" ]]; then
+  die "PR head changed since this evaluation was requested"
+fi
 
 deadline=$(( $(date +%s) + TIMEOUT ))
 while [[ $(date +%s) -lt $deadline ]]; do

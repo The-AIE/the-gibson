@@ -137,6 +137,7 @@ reset_case() {
   export REDIRECT_TO="" REDIRECT_CODE=200
   export EXPECTED_PROBE_URL="$DEPLOY_URL"
   BYPASS_SECRET=""
+  export GIBSON_EXPECTED_PREVIEW_SHA="$FIXTURE_SHA"
   export VERCEL_TRUSTED_PREVIEW_ORIGIN="$DEPLOY_URL"
   CASE_TIMEOUT=2
   ln -sf "$ROOT/curl-stub" "$BIN/curl"
@@ -187,6 +188,12 @@ run_case() {
     fi
   fi
 }
+
+reset_case stale-event-head
+GIBSON_EXPECTED_PREVIEW_SHA=1111111111111111111111111111111111111111
+BYPASS_SECRET=offline-canary
+run_case 'stale CI event refuses deployment lookup' 1 '' 'pr view 376 -R fixture/repo --json headRefOid -q .headRefOid' 'PR head changed' --bypass --probe
+eq 'stale CI run sends no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
 
 reset_case single
 echo '[{"id":101}]' > "$FIXTURE_DIR/deployments.json"
