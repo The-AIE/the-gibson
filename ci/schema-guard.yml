@@ -1,4 +1,8 @@
-# gibson-template-version: sha256:d9dddeb420a4df938cc0f2c8edff83af0372a4bea469475baae3fc4d897f87db
+# gibson-template-version: sha256:9a18e324d05c9a5c4ecf64b55882a2a7c0855434250a66c737df4b3937b0fdb2
+# Runner floor: GitHub Actions runner >= v2.329.0 (actions/checkout v7
+# uses Node 24; v6+ writes credentials to a runner temp file). GitHub-hosted
+# runners already satisfy this. GHES or older self-hosted runners fail closed
+# in required jobs such as gibson-gate. See docs/13 and ci/README.md.
 # The Gibson — schema change without migration file fails (docs/12, L-002)
 # Install as .github/workflows/schema-guard.yml when the repo has Prisma (or
 # adapt paths for Drizzle/SQL migrations).
@@ -31,25 +35,39 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Detect whether schema-related paths changed
         id: paths
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # fetch-depth: 0 is not enough on every PR (forks, missing base
           # ref). Fetch each end explicitly; a failed diff must FAIL the
           # step — never become changed=false (fail closed).
+          # persist-credentials: false leaves no stored git auth. Private
+          # repos refuse anonymous fetches, so authenticate this fetch with
+          # a per-command header (masked, never written to .git/config),
+          # same pattern as ci/gibson-gate.yml (issue #412). GitHub
+          # Enterprise Server: replace https://github.com/ with your host.
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::${auth}"
+          git_fetch() {
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+              fetch --no-tags --prune origin "$1"
+          }
           if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
             echo "Fetching missing base SHA $BASE"
-            git fetch --no-tags --prune origin "$BASE"
+            git_fetch "$BASE"
           fi
           if ! git cat-file -e "${HEAD}^{commit}" 2>/dev/null; then
             echo "Fetching missing head SHA $HEAD"
-            git fetch --no-tags --prune origin "$HEAD"
+            git_fetch "$HEAD"
           fi
           if ! changed=$(git diff --name-only "$BASE"..."$HEAD"); then
             echo "::error::git diff ${BASE}...${HEAD} failed — refusing to skip schema coherence (fail closed)."
@@ -73,15 +91,22 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::${auth}"
+          git_fetch() {
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+              fetch --no-tags --prune origin "$1"
+          }
           if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
             echo "Fetching missing base SHA $BASE"
-            git fetch --no-tags --prune origin "$BASE"
+            git_fetch "$BASE"
           fi
           if ! git cat-file -e "${HEAD}^{commit}" 2>/dev/null; then
             echo "Fetching missing head SHA $HEAD"
-            git fetch --no-tags --prune origin "$HEAD"
+            git_fetch "$HEAD"
           fi
           if ! changed=$(git diff --name-only "$BASE"..."$HEAD"); then
             echo "::error::git diff ${BASE}...${HEAD} failed — refusing to skip schema coherence (fail closed)."
@@ -120,6 +145,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Forbid destructive Prisma flags in scripts
         run: |

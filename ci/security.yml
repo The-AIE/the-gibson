@@ -1,4 +1,8 @@
-# gibson-template-version: sha256:ca11c45aeb4b5054807515b32a113a54917bda25edcae259a7fa8dd09ad16499
+# gibson-template-version: sha256:2301974ea9d40a9b9d788a3339d3188d7bc65b6c3284ce00dca48c25acb873d9
+# Runner floor: GitHub Actions runner >= v2.329.0 (actions/checkout v7
+# uses Node 24; v6+ writes credentials to a runner temp file). GitHub-hosted
+# runners already satisfy this. GHES or older self-hosted runners fail closed
+# in required jobs such as gibson-gate. See docs/13 and ci/README.md.
 # The Gibson — security layers 2, 3 (partial), 4, 5, 8 (+ nightly full DAST)
 # Install as .github/workflows/security.yml in the target repo (docs/13, docs/08).
 # Calibrate: fill <angle> placeholders; preview URL resolution needs Vercel GitHub
@@ -40,6 +44,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
       - name: Semgrep SAST (report)
         id: semgrep
         uses: semgrep/semgrep-action@713efdd345f3035192eaa63f56867b88e63e4e5d # v1
@@ -90,6 +95,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
       - name: Announce Trivy report-only (L-056)
         run: |
           msg="Trivy filesystem scan is report-only (exit-code 0); findings do not fail the gate until promoted to hard-fail"
@@ -112,7 +118,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - name: Generate route inventory
         run: |
@@ -164,6 +172,8 @@ jobs:
       deployments: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Resolve preview URL
         id: preview
         env:
@@ -206,6 +216,8 @@ jobs:
       deployments: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Resolve preview + probe
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -235,6 +247,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Full scan against staging
         uses: zaproxy/action-full-scan@d2a07475d467566c9a3e3c700f31f47724aa1060 # v0.10.0
         with:

@@ -1,4 +1,8 @@
-# gibson-template-version: sha256:5b09cb8d8bc579a36e84f8dbc146f699721f3ddf56348f898a9501c3e7f94604
+# gibson-template-version: sha256:0d19ff2b1ea66c75ab6ee0f84997ac1ddaabe2d3150ba2ff6302ec625f3207f9
+# Runner floor: GitHub Actions runner >= v2.329.0 (actions/checkout v7
+# uses Node 24; v6+ writes credentials to a runner temp file). GitHub-hosted
+# runners already satisfy this. GHES or older self-hosted runners fail closed
+# in required jobs such as gibson-gate. See docs/13 and ci/README.md.
 # The Gibson — weekly historian sweep (docs/09)
 # Install as .github/workflows/retro.yml. Emits a markdown artifact of lesson
 # candidates; does not auto-commit to memory/ (historian agent or human applies).
@@ -25,6 +29,8 @@ jobs:
       pull-requests: read # gh pr list exhaust
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Collect exhaust (last 7 days)
         id: exhaust

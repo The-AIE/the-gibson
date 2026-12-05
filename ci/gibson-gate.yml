@@ -1,4 +1,8 @@
-# gibson-template-version: sha256:1e405b04b6798c2259fdb6c11c2304a10b12d69dbc6b37e314928d1eba0fc576
+# gibson-template-version: sha256:16546ab1bb38e64e6850121e25140831d625b7e6c48fe293a1ee70f5bae53b8f
+# Runner floor: GitHub Actions runner >= v2.329.0 (actions/checkout v7
+# uses Node 24; v6+ writes credentials to a runner temp file). GitHub-hosted
+# runners already satisfy this. GHES or older self-hosted runners fail closed
+# in required jobs such as gibson-gate. See docs/13 and ci/README.md.
 # The Gibson — green gate + protected test-integrity CI (template)
 # Install as .github/workflows/gibson-gate.yml in the target repo (docs/13).
 # Fill <angle> placeholders from the repo's gate commands.
@@ -45,7 +49,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Fetch the PR base branch (claim isolation)
@@ -302,7 +306,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -373,7 +377,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 

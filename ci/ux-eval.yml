@@ -1,4 +1,8 @@
-# gibson-template-version: sha256:54697fdf9a417a03bed39f339ee909bc2ca28ae19cc149f92d73b4a68f6a534b
+# gibson-template-version: sha256:68966c67526ef7149a4b0a715f4e68b4c2748064cee1503ba2e96705259c0539
+# Runner floor: GitHub Actions runner >= v2.329.0 (actions/checkout v7
+# uses Node 24; v6+ writes credentials to a runner temp file). GitHub-hosted
+# runners already satisfy this. GHES or older self-hosted runners fail closed
+# in required jobs such as gibson-gate. See docs/13 and ci/README.md.
 # The Gibson — UX evaluation against Vercel preview (docs/07)
 # Install as .github/workflows/ux-eval.yml.
 #
@@ -40,6 +44,8 @@ jobs:
       deployments: read     # preview URL resolution
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Does this PR touch a user-visible surface?
         id: surface
@@ -62,7 +68,7 @@ jobs:
             echo "surface=ui" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22, cache: npm }
         if: steps.surface.outputs.surface == 'ui'
 
