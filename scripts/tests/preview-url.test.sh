@@ -320,21 +320,33 @@ for scenario in success checks-failure curl-failure protected invalid no-curl no
   run_case "AC5 bypass canary $scenario" "$expected_exit" "$expected_url" "$expected_calls" "$expected_error" --bypass --probe
 done
 
-reset_case cli-protected
-echo '[]' > "$FIXTURE_DIR/deployments.json"
 cat > "$BIN/vercel" <<'STUB'
 #!/usr/bin/env bash
+echo inspected >> "$FIXTURE_DIR/cli.log"
 printf '%s\n' "$EXPECTED_PROBE_URL"
+exit "${CLI_EXIT:-0}"
 STUB
 chmod +x "$BIN/vercel"
-HTTP_CODE=403
-run_case 'protected CLI fallback is probed' 1 '' "$DEPLOY_CALLS" 'Vercel Deployment Protection' --probe
 
-reset_case cli-unverified-bypass
+reset_case cli-plain
 echo '[]' > "$FIXTURE_DIR/deployments.json"
-BYPASS_SECRET=fixture-only
-run_case 'CLI fallback refuses credentials for an unverified origin' 1 '' "$DEPLOY_CALLS" 'unverified for --bypass' --bypass --probe
-eq 'unverified CLI origin is never probed with credentials' "$(cat "$FIXTURE_DIR/curl.log")" ''
+run_case 'plain lookup can use a successful CLI result' 0 "$DEPLOY_URL" "$DEPLOY_CALLS" ''
+
+reset_case cli-failed
+echo '[]' > "$FIXTURE_DIR/deployments.json"
+export CLI_EXIT=1
+run_case 'failed CLI output is ignored' 1 '' "$DEPLOY_CALLS" 'no preview URL'
+unset CLI_EXIT
+
+for mode in probe bypass; do
+  reset_case "cli-unverified-$mode"
+  echo '[]' > "$FIXTURE_DIR/deployments.json"
+  : > "$FIXTURE_DIR/cli.log"
+  BYPASS_SECRET=fixture-only
+  run_case "unverified CLI cannot supply --$mode" 1 '' "$DEPLOY_CALLS" 'no preview URL' "--$mode"
+  eq "--$mode skips unverified CLI output" "$(cat "$FIXTURE_DIR/cli.log")" ''
+  eq "--$mode makes no unverified request" "$(cat "$FIXTURE_DIR/curl.log")" ''
+done
 
 printf 'preview-url.test.sh: %s passed, %s failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

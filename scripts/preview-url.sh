@@ -8,8 +8,9 @@ preview-url.sh — resolve a pull request's Vercel preview URL
 
 WHAT IT DOES
   Looks up GitHub deployment statuses for the PR head SHA and prints the
-  first matching Vercel preview environment URL. Falls back to
-  `vercel inspect` / `gh api` when available.
+  first matching Vercel preview environment URL. Plain URL lookup may fall
+  back to `vercel inspect`. Probing or attaching a bypass secret requires a
+  GitHub result and keeps polling while the deployment is pending.
 
   Only a deployment whose latest status is **success** counts. A queued, building,
   or failed deployment has no URL worth testing, and returning its target_url is
@@ -157,10 +158,10 @@ while [[ $(date +%s) -lt $deadline ]]; do
   if [[ -z "${url:-}" ]]; then
     url=$(try_deployments || true)
   fi
-  if [[ -z "$url" ]] && command -v vercel >/dev/null; then
-    url=$(vercel inspect "$SHA" --wait 2>/dev/null | awk '/https:\/\// {print $NF; exit}' || true)
-    if [[ -n "$url" && "$BYPASS" -eq 1 ]]; then
-      die "CLI preview origin is unverified for --bypass"
+  # Human-readable CLI output can supply a plain lookup result only.
+  if [[ -z "$url" && "$PROBE" -eq 0 && "$BYPASS" -eq 0 ]] && command -v vercel >/dev/null; then
+    if inspected=$(vercel inspect "$SHA" --wait 2>/dev/null); then
+      url=$(awk '/https:\/\// {print $NF; exit}' <<< "$inspected")
     fi
   fi
   if [[ -n "${url:-}" ]]; then
