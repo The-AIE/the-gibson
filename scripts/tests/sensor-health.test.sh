@@ -341,7 +341,6 @@ try {
 
 const steps = [];
 let current = null;
-let inRun = false;
 
 function startStep() {
   current = {
@@ -366,28 +365,22 @@ function applyKey(key, value) {
     current.rawIf = value.trim();
     if (value === "|" || value === ">" || value === "|-" || value === ">-") current.rawIf = "MULTILINE";
   } else if (key === "continue-on-error") {
-    current.continueOnError = unquote(value) === "true";
-  } else if (key === "run" && (value === "|" || value === ">" || value === "|-" || value === ">-")) {
-    inRun = true;
+    const literal = unquote(value);
+    if (literal !== "true" && literal !== "false") fail("unsupported-continue-on-error");
+    current.continueOnError = literal === "true";
   }
 }
 
 for (const line of text.split("\n")) {
   const stepLine = line.match(/^      - (.*)$/);
   if (stepLine) {
-    inRun = false;
     startStep();
     const keyed = stepLine[1].match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
     if (keyed) applyKey(keyed[1], keyed[2]);
     continue;
   }
   if (!current) continue;
-  if (inRun) {
-    if (line.trim() === "") continue;
-    const indent = line.match(/^ */)[0].length;
-    if (indent > 8) continue;
-    inRun = false;
-  }
+  // Step keys live at eight spaces. Indented run-block contents are ignored.
   const keyed = line.match(/^        ([A-Za-z0-9_-]+):\s*(.*)$/);
   if (keyed) applyKey(keyed[1], keyed[2]);
 }
@@ -517,13 +510,13 @@ EXACT_IF='        if: ${{ !cancelled() && steps.checkout.outcome == '"'"'success
 EXPECT_IF='${{ !cancelled() && steps.checkout.outcome == '"'"'success'"'"' }}'
 LIVE_WF="$REPO_ROOT/$WF"
 
-id_count=$(grep -cF 'id: checkout' "$WF" || true)
+id_count=$(grep -cxE '[[:space:]]+id:[[:space:]]*checkout[[:space:]]*' "$WF" || true)
 if [[ "$id_count" -eq 1 ]]; then
   ok "exactly one id: checkout"
 else
   bad "id: checkout count=$id_count (want 1)"
 fi
-exact_if_count=$(grep -cF -- "$EXACT_IF" "$WF" || true)
+exact_if_count=$(grep -cxF -- "$EXACT_IF" "$WF" || true)
 if [[ "$exact_if_count" -eq 2 ]]; then
   ok "both reporters carry the checkout-success continuation if"
 else
@@ -593,74 +586,32 @@ done
 
 ac5_mutate() {
   local name="$1" src="$2" dest="$3"
+  local target=1 replacement
   case "$name" in
-    'remove !cancelled()')
-      awk -v bit='!cancelled() && ' '
-        BEGIN { c = 0 }
-        {
-          if (c == 0) {
-            pos = index($0, bit)
-            if (pos > 0) {
-              $0 = substr($0, 1, pos - 1) substr($0, pos + length(bit))
-              c = 1
-            }
-          }
-          print
-        }
-        END { if (c != 1) exit 3 }
+    'remove !cancelled()') replacement="        if: \${{ steps.checkout.outcome == 'success' }}" ;;
+    'remove checkout clause') replacement='        if: ${{ !cancelled() }}' ;;
+    'success()') replacement='        if: ${{ success() }}' ;;
+    'backlog success()') target=2; replacement='        if: ${{ success() }}' ;;
+    "always() && steps.checkout.outcome == 'success'")
+      replacement="${EXACT_IF/!cancelled()/always()}" ;;
+    'audit continue-on-error'|'audit conditional continue-on-error')
+      replacement='        continue-on-error: true'
+      if [[ "$name" == 'audit conditional continue-on-error' ]]; then
+        replacement='        continue-on-error: ${{ inputs.soft }}'
+      fi
+      awk -v extra="$replacement" '
+        { print }
+        $0 == "      - name: Audit sensors and upsert report issue #212" { print extra; n++ }
+        END { if (n != 1) exit 3 }
       ' "$src" >"$dest"
-      ;;
-    'remove checkout clause')
-      awk -v bit=" && steps.checkout.outcome == 'success'" '
-        BEGIN { c = 0 }
-        {
-          if (c == 0) {
-            pos = index($0, bit)
-            if (pos > 0) {
-              $0 = substr($0, 1, pos - 1) substr($0, pos + length(bit))
-              c = 1
-            }
-          }
-          print
-        }
-        END { if (c != 1) exit 3 }
-      ' "$src" >"$dest"
-      ;;
-    'success()')
-      awk -v old="$EXACT_IF" -v neu='        if: ${{ success() }}' '
-        BEGIN { c = 0 }
-        {
-          if (c == 0 && $0 == old) { print neu; c = 1; next }
-          print
-        }
-        END { if (c != 1) exit 3 }
-      ' "$src" >"$dest"
-      ;;
-    'always() && steps.checkout.outcome == '"'"'success'"'"'')
-      awk -v old="$EXACT_IF" -v neu="        if: \${{ always() && steps.checkout.outcome == 'success' }}" '
-        BEGIN { c = 0 }
-        {
-          if (c == 0 && $0 == old) { print neu; c = 1; next }
-          print
-        }
-        END { if (c != 1) exit 3 }
-      ' "$src" >"$dest"
-      ;;
-    'audit continue-on-error')
-      awk -v name='      - name: Audit sensors and upsert report issue #212' '
-        BEGIN { c = 0 }
-        {
-          print
-          if (c == 0 && $0 == name) { print "        continue-on-error: true"; c = 1 }
-        }
-        END { if (c != 1) exit 3 }
-      ' "$src" >"$dest"
-      ;;
-    *)
-      echo "unknown mutant $name" >&2
-      return 2
-      ;;
+      return ;;
+    *) echo "unknown mutant $name" >&2; return 2 ;;
   esac
+  awk -v old="$EXACT_IF" -v replacement="$replacement" -v target="$target" '
+    $0 == old && ++seen == target { print replacement; changed++; next }
+    { print }
+    END { if (changed != 1) exit 3 }
+  ' "$src" >"$dest"
 }
 
 ac5_reject_mutant() {
@@ -688,8 +639,8 @@ ac5_reject_mutant() {
     bad "mutant $name evaluator reported the live path"
     return
   fi
-  if [[ "$name" == "always() && steps.checkout.outcome == 'success'" ]]; then
-    if [[ "$rc" -ne 0 ]] && ac5_has "$out" "ac5-error unsupported-atom:always()" && ! ac5_has "$out" "${AC5_MATRIX[0]}"; then
+  if [[ "$want" == ac5-error* ]]; then
+    if [[ "$rc" -ne 0 ]] && ac5_has "$out" "$want" && ! ac5_has "$out" "${AC5_MATRIX[0]}"; then
       echo "mutant $name: rejected"
       ok "mutant $name rejected"
     else
@@ -727,7 +678,9 @@ ac5_reject_mutant() {
 ac5_reject_mutant 'remove !cancelled()' 'ac5-matrix audit-fails self-gate=skip backlog=run job=failure'
 ac5_reject_mutant 'remove checkout clause' 'ac5-matrix checkout-fails self-gate=run backlog=skip job=failure'
 ac5_reject_mutant 'success()' 'ac5-matrix audit-fails self-gate=skip backlog=run job=failure'
-ac5_reject_mutant "always() && steps.checkout.outcome == 'success'" 'unsupported'
+ac5_reject_mutant "always() && steps.checkout.outcome == 'success'" 'ac5-error unsupported-atom:always()'
+ac5_reject_mutant 'backlog success()' 'ac5-matrix audit-fails self-gate=run backlog=skip job=failure'
+ac5_reject_mutant 'audit conditional continue-on-error' 'ac5-error unsupported-continue-on-error'
 ac5_reject_mutant 'audit continue-on-error' 'ac5-matrix audit-fails self-gate=run backlog=run job=success'
 
 ac5_new_temp
