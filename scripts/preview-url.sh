@@ -241,7 +241,7 @@ while [[ $(date +%s) -lt $deadline ]]; do
       redirects=0
       while :; do
         remaining=$((probe_deadline - SECONDS))
-        if [[ "$remaining" -le 0 ]] || ! result=$(curl -q -s -o /dev/null -w '%{http_code}\n%{redirect_url}' --max-redirs 0 --max-time "$remaining" "$url" 2>/dev/null); then
+        if [[ "$remaining" -le 0 ]] || ! result=$(curl -q -s -o /dev/null -w '%{http_code}\n%{redirect_url}' --max-redirs 0 --max-time "$remaining" --globoff "$url" 2>/dev/null); then
           die "preview did not respond within 30s — do not grade an unreachable target"
         fi
         code=${result%%$'\n'*}

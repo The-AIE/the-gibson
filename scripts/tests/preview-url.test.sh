@@ -80,15 +80,16 @@ cat > "$ROOT/curl-stub" <<'STUB'
 set -uo pipefail
 printf '%s\n' "$$" >> "$STUB_PIDS"
 echo attempted >> "$FIXTURE_DIR/curl-attempts.log"
-[[ "$#" == 11 && "$1 $2 $3 $4 $5" == "-q -s -o /dev/null -w" && "$6" == '%{http_code}\n%{redirect_url}' ]] || exit 94
+[[ "$#" == 12 && "$1 $2 $3 $4 $5" == "-q -s -o /dev/null -w" && "$6" == '%{http_code}\n%{redirect_url}' ]] || exit 94
 [[ "$7 $8 $9" == "--max-redirs 0 --max-time" && "${10}" =~ ^[0-9]+$ && "${10}" -ge 1 && "${10}" -le 30 ]] || exit 94
+[[ "${11}" == --globoff ]] || exit 94
 code="$HTTP_CODE"
 dest="${REDIRECT_TO:-}"
-if [[ -n "$dest" && "${11}" == "$dest" ]]; then
+if [[ -n "$dest" && "${12}" == "$dest" ]]; then
   code="$REDIRECT_CODE"
   dest=""
 else
-  [[ "${11}" == "$EXPECTED_PROBE_URL" ]] || exit 94
+  [[ "${12}" == "$EXPECTED_PROBE_URL" ]] || exit 94
 fi
 echo 'curl verified URL with no automatic redirects' >> "$FIXTURE_DIR/curl.log"
 if [[ "$CURL_EXIT" != 0 ]]; then printf '%s\n' "$EXPECTED_PROBE_URL" >&2; fi
@@ -308,6 +309,11 @@ for final_code in 200 403; do
     run_case 'public redirect ending at a login wall fails' 1 '' "$FIRST_VERIFIED" 'Vercel Deployment Protection' --probe
   fi
 done
+reset_case public-bracketed-redirect
+HTTP_CODE=302
+REDIRECT_TO="$DEPLOY_URL/search?filter[state]=active"
+run_case 'follow same-origin redirect with a literal bracketed query' 0 "$REDIRECT_TO" "$FIRST_VERIFIED" '' --probe
+
 reset_case public-cross-origin-redirect
 HTTP_CODE=302
 REDIRECT_TO="$LAST_URL/ready"
