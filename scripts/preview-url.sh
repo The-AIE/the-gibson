@@ -9,8 +9,9 @@ preview-url.sh — resolve a pull request's Vercel preview URL
 WHAT IT DOES
   Looks up GitHub deployment statuses for the PR head SHA and prints the
   first matching Vercel preview environment URL. Plain URL lookup may fall
-  back to `vercel inspect`. Probing or attaching a bypass secret requires a
-  GitHub result and keeps polling while the deployment is pending.
+  back to `vercel inspect`. Probes use a SHA-scoped GitHub deployment and
+  make one HTTPS request. Without an explicit trusted origin, a public probe
+  requires a Vercel bot status and a direct vercel.app preview host.
 
   Only a deployment whose latest status is **success** counts. A queued, building,
   or failed deployment has no URL worth testing, and returning its target_url is
@@ -141,20 +142,21 @@ try_deployments() {
         # Only a deployment whose latest status is success has a URL worth
         # testing. GitHub lists statuses newest first, so an older success
         # behind a newer pending or failed status does not count.
-        if [[ "$BYPASS" -eq 1 ]]; then
-          local latest state candidate authorized
+        if [[ "$BYPASS" -eq 1 || "$PROBE" -eq 1 ]]; then
+          local latest state vercel_publisher candidate authorized
           latest=$(gh api "repos/${full}/deployments/${id}/statuses" \
-            --jq '.[0] | [.state, (.environment_url // .target_url // "")] | @tsv' 2>/dev/null) || return 1
-          IFS=$'\t' read -r state candidate <<< "$latest"
+            --jq '.[0] | [.state, (.creator.login == "vercel[bot]" and .creator.type == "Bot"), ((.environment_url | select(type == "string" and length > 0)) // .target_url // "")] | @tsv' 2>/dev/null) || return 1
+          IFS=$'\t' read -r state vercel_publisher candidate <<< "$latest"
+          if [[ -z "${VERCEL_TRUSTED_PREVIEW_ORIGIN:-}" && "$vercel_publisher" != true ]]; then continue; fi
           # An unidentifiable newer deployment cannot give way to an older success.
           [[ -n "$candidate" ]] || return 1
-          authorized=$(protected_url "$candidate") || continue
+          authorized=$(verified_url "$candidate") || continue
           [[ "$state" == success ]] || return 1
           printf '%s\n' "$authorized"
           return 0
         fi
         url=$(gh api "repos/${full}/deployments/${id}/statuses" \
-          --jq '.[0] | select(.state == "success") | .environment_url // .target_url // empty' 2>/dev/null || true)
+          --jq '.[0] | select(.state == "success") | (.environment_url | select(type == "string" and length > 0)) // .target_url // empty' 2>/dev/null || true)
         if [[ -n "$url" && "$url" != "null" ]]; then
           echo "$url"
           return 0
@@ -165,10 +167,11 @@ try_deployments() {
 
 # A bypass credential can only leave for the exact origin designated by the caller.
 # With no candidate, validate configuration before making any network request.
-protected_url() {
-  node - "$@" <<'JS'
+verified_url() {
+  node - "$BYPASS" "$@" <<'JS'
 const rawOrigin = process.env.VERCEL_TRUSTED_PREVIEW_ORIGIN || "";
-const candidate = process.argv[2];
+const bypass = process.argv[2] === "1";
+const candidate = process.argv[3];
 
 function httpsUrl(raw) {
   if (!/^https:\/\//i.test(raw) || /[\u0000-\u0020\u007f\\#]/.test(raw)) throw Error();
@@ -178,13 +181,16 @@ function httpsUrl(raw) {
 }
 
 try {
-  if (!/^https:\/\/[^/?#@]+\/?$/i.test(rawOrigin)) throw Error();
-  const trusted = httpsUrl(rawOrigin);
+  if (rawOrigin && !/^https:\/\/[^/?#@]+\/?$/i.test(rawOrigin)) throw Error();
+  const trusted = rawOrigin ? httpsUrl(rawOrigin) : null;
+  if (bypass && !trusted) throw Error();
   if (candidate === undefined) process.exit(0);
   const url = httpsUrl(candidate);
-  if (url.origin !== trusted.origin) process.exit(1);
-  url.searchParams.set("x-vercel-protection-bypass", process.env.VERCEL_AUTOMATION_BYPASS_SECRET);
-  url.searchParams.set("x-vercel-set-bypass-cookie", "true");
+  if (trusted ? url.origin !== trusted.origin : (!url.hostname.endsWith(".vercel.app") || url.port)) process.exit(1);
+  if (bypass) {
+    url.searchParams.set("x-vercel-protection-bypass", process.env.VERCEL_AUTOMATION_BYPASS_SECRET);
+    url.searchParams.set("x-vercel-set-bypass-cookie", "true");
+  }
   process.stdout.write(url.origin + (url.pathname === "/" ? "" : url.pathname) + url.search);
 } catch {
   process.exit(1);
@@ -194,7 +200,9 @@ JS
 
 if [[ "$BYPASS" -eq 1 ]]; then
   [[ -n "${VERCEL_AUTOMATION_BYPASS_SECRET:-}" ]] || die "--bypass needs VERCEL_AUTOMATION_BYPASS_SECRET"
-  protected_url || die "--bypass needs an exact HTTPS VERCEL_TRUSTED_PREVIEW_ORIGIN from the trusted CI caller"
+fi
+if [[ "$BYPASS" -eq 1 || "$PROBE" -eq 1 ]]; then
+  verified_url || die "an exact HTTPS VERCEL_TRUSTED_PREVIEW_ORIGIN from the trusted CI caller is required"
 fi
 
 SHA=$(gh pr view "$PR" "${REPO_ARGS[@]}" --json headRefOid -q .headRefOid)
@@ -220,9 +228,7 @@ while [[ $(date +%s) -lt $deadline ]]; do
   if [[ -n "${url:-}" ]]; then
     if [[ "$PROBE" -eq 1 ]]; then
       command -v curl >/dev/null 2>&1 || die "curl required for --probe"
-      redirect_args=(-L)
-      if [[ "$BYPASS" -eq 1 ]]; then redirect_args=(--max-redirs 0); fi
-      if ! code=$(curl -q -s -o /dev/null -w '%{http_code}' "${redirect_args[@]}" --max-time 30 "$url" 2>/dev/null); then
+      if ! code=$(curl -q -s -o /dev/null -w '%{http_code}' --max-redirs 0 --max-time 30 "$url" 2>/dev/null); then
         die "preview did not respond within 30s — do not grade an unreachable target"
       fi
       case "$code" in

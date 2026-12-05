@@ -193,7 +193,7 @@ result is not a pass (L-012). Two settings decide whether they can reach it:
 | Setting | Where | Why |
 |---|---|---|
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | repo secret; value from Vercel → Project → Settings → Deployment Protection | Without it, every CI request to a protected preview gets a 401 login page, and any gate that "passes" against it is lying |
-| `VERCEL_TRUSTED_PREVIEW_ORIGIN` | Exact HTTPS origin for the protected preview, supplied by the trusted CI caller | The templates read a GitHub Actions variable. For per-PR deployments, supply the exact origin from a trusted deployment job bound to the PR head. Keep this value independent of PR content, check links, and discovery output. Missing or mismatched origins stop the credential-bearing run. |
+| `VERCEL_TRUSTED_PREVIEW_ORIGIN` | Exact HTTPS origin for the protected preview, supplied by the trusted CI caller | The templates read a GitHub Actions variable. For per-PR deployments, supply the exact origin from a trusted deployment job bound to the PR head. Keep this value independent of PR content, check links, and discovery output. Missing or mismatched origins stop the credential-bearing run. For a public preview, set the same variable for a custom domain or publisher. With the variable unset, public probes accept only a direct Vercel preview published by the Vercel GitHub App. |
 | Preview deployments enabled for PRs | Vercel project | No deployment, no target |
 
 **Which files count as user-visible** is a per-repo question. The defaults assume a

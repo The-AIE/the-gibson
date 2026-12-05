@@ -79,10 +79,7 @@ cat > "$ROOT/curl-stub" <<'STUB'
 #!/usr/bin/env bash
 set -uo pipefail
 printf '%s\n' "$$" >> "$STUB_PIDS"
-flags=-L
-if [[ -n "${VERCEL_AUTOMATION_BYPASS_SECRET:-}" && "$EXPECTED_PROBE_URL" == *x-vercel-protection-bypass=* ]]; then
-  flags='--max-redirs 0'
-fi
+flags='--max-redirs 0'
 echo attempted >> "$FIXTURE_DIR/curl-attempts.log"
 [[ "$*" == "-q -s -o /dev/null -w %{http_code} $flags --max-time 30 $EXPECTED_PROBE_URL" ]] || exit 94
 printf 'curl -q -s -o /dev/null -w %%{http_code} %s --max-time 30 [redacted]\n' "$flags" >> "$FIXTURE_DIR/curl.log"
@@ -101,19 +98,18 @@ chmod +x "$BIN/gh" "$BIN/node" "$BIN/sleep" "$ROOT/curl-stub"
 DEPLOY_URL=https://first-preview.vercel.app
 CHECK_URL=https://check-preview.vercel.app
 LAST_URL=https://last-preview.vercel.app
-STATUS_QUERY='.[0] | select(.state == "success") | .environment_url // .target_url // empty'
+STATUS_QUERY='.[0] | select(.state == "success") | (.environment_url | select(type == "string" and length > 0)) // .target_url // empty'
 CHECK_CALLS=$'pr view 376 -R fixture/repo --json headRefOid -q .headRefOid\npr checks 376 -R fixture/repo --json name,state,link,description'
 DEPLOY_CALLS="$CHECK_CALLS"$'\nrepo view -R fixture/repo --json nameWithOwner -q .nameWithOwner'
 DEPLOY_CALLS="$DEPLOY_CALLS"$'\n'"api repos/fixture/repo/deployments?sha=$FIXTURE_SHA&per_page=10"
 FIRST_CALLS="$DEPLOY_CALLS"$'\n'"api repos/fixture/repo/deployments/101/statuses --jq $STATUS_QUERY"
 
 # Active verification reads deployments directly, without the checks fast path.
-WITHOUT_CHECKS=$(printf '%s\n' "$FIRST_CALLS" | sed '/^pr checks /d')
 WITHOUT_CHECKS_EMPTY=$(printf '%s\n' "$DEPLOY_CALLS" | sed '/^pr checks /d')
 
-PROTECTED_QUERY='.[0] | [.state, (.environment_url // .target_url // "")] | @tsv'
-FIRST_PROTECTED="$WITHOUT_CHECKS_EMPTY"$'\n'"api repos/fixture/repo/deployments/101/statuses --jq $PROTECTED_QUERY"
-BOTH_PROTECTED="$FIRST_PROTECTED"$'\n'"api repos/fixture/repo/deployments/102/statuses --jq $PROTECTED_QUERY"
+VERIFIED_QUERY='.[0] | [.state, (.creator.login == "vercel[bot]" and .creator.type == "Bot"), ((.environment_url | select(type == "string" and length > 0)) // .target_url // "")] | @tsv'
+FIRST_VERIFIED="$WITHOUT_CHECKS_EMPTY"$'\n'"api repos/fixture/repo/deployments/101/statuses --jq $VERIFIED_QUERY"
+BOTH_VERIFIED="$FIRST_VERIFIED"$'\n'"api repos/fixture/repo/deployments/102/statuses --jq $VERIFIED_QUERY"
 
 reset_case() {
   FIXTURE_DIR="$ROOT/$1"
@@ -267,27 +263,27 @@ for curl_exit in 7 6 28; do
     reset_case "probe-$curl_exit-${code:-empty}"
     CURL_EXIT="$curl_exit"
     HTTP_CODE="$code"
-    run_case "AC3 curl exit $curl_exit output ${code:-empty}" 1 '' "$WITHOUT_CHECKS" 'did not respond' --probe
-    eq 'AC3 curl invocation' "$(cat "$FIXTURE_DIR/curl.log")" 'curl -q -s -o /dev/null -w %{http_code} -L --max-time 30 [redacted]'
+    run_case "AC3 curl exit $curl_exit output ${code:-empty}" 1 '' "$FIRST_VERIFIED" 'did not respond' --probe
+    eq 'AC3 curl invocation' "$(cat "$FIXTURE_DIR/curl.log")" 'curl -q -s -o /dev/null -w %{http_code} --max-redirs 0 --max-time 30 [redacted]'
   done
 done
 
 for code in 000 '' invalid 000000 199 400 404 429 500 600 2000 '200 extra'; do
   reset_case "code-${code:-empty}"
   HTTP_CODE="$code"
-  run_case "AC3 rejected HTTP ${code:-empty}" 1 '' "$WITHOUT_CHECKS" 'did not respond' --probe
+  run_case "AC3 rejected HTTP ${code:-empty}" 1 '' "$FIRST_VERIFIED" 'did not respond' --probe
 done
 
 for code in 200 204 301 299 399; do
   reset_case "code-$code"
   HTTP_CODE="$code"
-  run_case "AC3 accepted HTTP $code" 0 "$DEPLOY_URL" "$WITHOUT_CHECKS" '' --probe
-  eq 'AC3 curl invocation' "$(cat "$FIXTURE_DIR/curl.log")" 'curl -q -s -o /dev/null -w %{http_code} -L --max-time 30 [redacted]'
+  run_case "AC3 accepted HTTP $code" 0 "$DEPLOY_URL" "$FIRST_VERIFIED" '' --probe
+  eq 'AC3 curl invocation' "$(cat "$FIXTURE_DIR/curl.log")" 'curl -q -s -o /dev/null -w %{http_code} --max-redirs 0 --max-time 30 [redacted]'
 done
 
 reset_case no-curl
 rm "$BIN/curl"
-run_case 'AC3 curl missing' 1 '' "$WITHOUT_CHECKS" 'curl' --probe
+run_case 'AC3 curl missing' 1 '' "$FIRST_VERIFIED" 'curl' --probe
 eq 'AC3 no curl invoked' "$(cat "$FIXTURE_DIR/curl.log")" ''
 
 reset_case no-preview
@@ -305,7 +301,7 @@ run_case 'AC5 bypass requires secret' 1 '' '' '--bypass needs VERCEL_AUTOMATION_
 for code in 401 403; do
   reset_case "protected-$code"
   HTTP_CODE="$code"
-  run_case "AC5 protected HTTP $code" 1 '' "$WITHOUT_CHECKS" 'Vercel Deployment Protection' --probe
+  run_case "AC5 protected HTTP $code" 1 '' "$FIRST_VERIFIED" 'Vercel Deployment Protection' --probe
   if grep -Fq 'a missing result, not a pass' "$FIXTURE_DIR/stderr"; then
     ok "AC5 protected HTTP $code remains missing, not pass"
   else
@@ -320,7 +316,7 @@ for scenario in success checks-failure curl-failure protected invalid no-curl no
   expected_url="$EXPECTED_PROBE_URL"
   expected_exit=0
   expected_error=''
-  expected_calls="$FIRST_PROTECTED"
+  expected_calls="$FIRST_VERIFIED"
   case "$scenario" in
     checks-failure) CHECKS_EXIT=1 ;;
     curl-failure) CURL_EXIT=7; HTTP_CODE=000; expected_exit=1; expected_url=''; expected_error='did not respond' ;;
@@ -347,7 +343,7 @@ for candidate in "$LAST_URL" "http://first-preview.vercel.app" "$DEPLOY_URL:8443
   reset_case "origin-mismatch-$RANDOM"
   printf '[{"state":"success","environment_url":"%s"}]\n' "$candidate" > "$FIXTURE_DIR/101.json"
   BYPASS_SECRET=offline-canary
-  run_case 'unauthorized preview is rejected' 1 '' "$BOTH_PROTECTED" 'matching VERCEL_TRUSTED_PREVIEW_ORIGIN' --bypass --probe
+  run_case 'unauthorized preview is rejected' 1 '' "$BOTH_VERIFIED" 'matching VERCEL_TRUSTED_PREVIEW_ORIGIN' --bypass --probe
   eq 'mismatched candidate makes no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
 done
 
@@ -357,35 +353,59 @@ for state in pending failure; do
   echo '[{"id":101}]' > "$FIXTURE_DIR/deployments.json"
   printf '[{"state":"%s","environment_url":"%s"},{"state":"success","environment_url":"%s"}]\n' "$state" "$DEPLOY_URL" "$DEPLOY_URL" > "$FIXTURE_DIR/101.json"
   BYPASS_SECRET=offline-canary
-  run_case 'green check cannot override current deployment status' 1 '' "$FIRST_PROTECTED" 'no preview URL' --bypass --probe
+  run_case 'green check cannot override current deployment status' 1 '' "$FIRST_VERIFIED" 'no preview URL' --bypass --probe
   eq 'stale deployment makes no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
 done
 
+reset_case public-provider
+unset VERCEL_TRUSTED_PREVIEW_ORIGIN
+printf '[{"state":"success","creator":{"login":"vercel[bot]","type":"Bot"},"environment_url":"","target_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/101.json"
+run_case 'public provider status can supply its fallback target' 0 "$DEPLOY_URL" "$FIRST_VERIFIED" '' --probe
+
+reset_case public-other-publisher
+unset VERCEL_TRUSTED_PREVIEW_ORIGIN
+run_case 'public probe rejects unverifiable publishers' 1 '' "$BOTH_VERIFIED" 'no preview URL' --probe
+eq 'unverified publisher receives no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
+
+reset_case public-other-host
+unset VERCEL_TRUSTED_PREVIEW_ORIGIN
+printf '%s\n' '[{"state":"success","creator":{"login":"vercel[bot]","type":"Bot"},"environment_url":"https://example.test/"}]' > "$FIXTURE_DIR/101.json"
+run_case 'provider default excludes other hosts' 1 '' "$BOTH_VERIFIED" 'no preview URL' --probe
+eq 'unconfigured host receives no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
+
+reset_case unidentified-deployment
+echo '[{"state":"pending","environment_url":"","target_url":""}]' > "$FIXTURE_DIR/101.json"
+BYPASS_SECRET=offline-canary
+run_case 'unidentified newer deployment blocks protected fallback' 1 '' "$FIRST_VERIFIED" 'no preview URL' --bypass
+eq 'unidentified replacement receives no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
+
 reset_case multiple-projects
+printf '[{"state":"success","environment_url":"","target_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/101.json"
+printf '[{"state":"success","environment_url":"","target_url":"%s"}]\n' "$LAST_URL" > "$FIXTURE_DIR/102.json"
 VERCEL_TRUSTED_PREVIEW_ORIGIN="$LAST_URL"
 BYPASS_SECRET=offline-canary
 EXPECTED_PROBE_URL="$LAST_URL?x-vercel-protection-bypass=offline-canary&x-vercel-set-bypass-cookie=true"
-run_case 'skip an unrelated deployment before the trusted origin' 0 "$EXPECTED_PROBE_URL" "$BOTH_PROTECTED" '' --bypass --probe
+run_case 'skip an unrelated deployment before the trusted origin' 0 "$EXPECTED_PROBE_URL" "$BOTH_VERIFIED" '' --bypass --probe
 
 reset_case older-deployment
 printf '[{"state":"pending","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/101.json"
 printf '[{"state":"success","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/102.json"
 BYPASS_SECRET=offline-canary
-run_case 'older deployment cannot supply a credential-bearing URL' 1 '' "$FIRST_PROTECTED" 'no preview URL' --bypass
+run_case 'older deployment cannot supply a credential-bearing URL' 1 '' "$FIRST_VERIFIED" 'no preview URL' --bypass
 eq 'older deployment makes no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
 
 reset_case protected-redirect
 BYPASS_SECRET=offline-canary
 EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=$BYPASS_SECRET&x-vercel-set-bypass-cookie=true"
 HTTP_CODE=302
-run_case 'protected probe refuses redirection' 1 '' "$FIRST_PROTECTED" 'returned a redirect' --bypass --probe
+run_case 'protected probe refuses redirection' 1 '' "$FIRST_VERIFIED" 'returned a redirect' --bypass --probe
 eq 'protected curl has redirect following disabled' "$(cat "$FIXTURE_DIR/curl.log")" 'curl -q -s -o /dev/null -w %{http_code} --max-redirs 0 --max-time 30 [redacted]'
 
 reset_case trusted-with-query
 BYPASS_SECRET='offline&canary'
 printf '[{"state":"success","environment_url":"%s/app?lang=en"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/101.json"
 EXPECTED_PROBE_URL="$DEPLOY_URL/app?lang=en&x-vercel-protection-bypass=offline%26canary&x-vercel-set-bypass-cookie=true"
-run_case 'trusted URL preserves path and encodes credential' 0 "$EXPECTED_PROBE_URL" "$FIRST_PROTECTED" '' --bypass --probe
+run_case 'trusted URL preserves path and encodes credential' 0 "$EXPECTED_PROBE_URL" "$FIRST_VERIFIED" '' --bypass --probe
 
 cat > "$BIN/vercel" <<'STUB'
 #!/usr/bin/env bash

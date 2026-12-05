@@ -1,4 +1,4 @@
-# gibson-template-version: sha256:dabcdcfc38bd45a38a375edcc193f28bc86aa4f1b1e60e71a899bed6765e9fe2
+# gibson-template-version: sha256:f37952b4eefb2e7f8c11164d56e00c9c014b32ee04cbd7739f4c79b5322ae04a
 # The Gibson — security layers 2, 3 (partial), 4, 5, 8 (+ nightly full DAST)
 # Install as .github/workflows/security.yml in the target repo (docs/13, docs/08).
 # Calibrate: fill <angle> placeholders; preview URL resolution needs Vercel GitHub

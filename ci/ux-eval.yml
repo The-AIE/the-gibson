@@ -1,4 +1,4 @@
-# gibson-template-version: sha256:8aa1f22c8463582bbf0caa4e55f5da168f259b59d293639ca4d622ca6c2be9e5
+# gibson-template-version: sha256:1af5e240a4f1e8f0a11b1fbe1e215ee990e30f510e0b5866e7fa4a3fabbc0d28
 # The Gibson — UX evaluation against Vercel preview (docs/07)
 # Install as .github/workflows/ux-eval.yml.
 #
