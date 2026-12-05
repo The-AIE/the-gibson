@@ -327,6 +327,8 @@ try:
     if not isinstance(step_list, yaml.SequenceNode):
         raise ValueError("expected step sequence")
     forbid_soft = sys.argv[2] == "live"
+    if forbid_soft and "if" in job:
+        raise ValueError("live-job-condition")
     if forbid_soft and "continue-on-error" in job:
         raise ValueError("live-continue-on-error")
     steps = []
@@ -676,6 +678,16 @@ if ac5_mutate 'audit quoted continue-on-error' "$LIVE_WF" "$quoted_wf" &&
   ok "live workflow rejects a quoted continue-on-error key"
 else
   bad "quoted continue-on-error escaped the live workflow policy"
+fi
+
+ac5_new_temp
+job_if_wf=$AC5_LAST_TEMP
+if awk '{ print } /^  sensor-health:$/ { print "    \"if\": false"; found++ } END { if (found != 1) exit 3 }' "$LIVE_WF" > "$job_if_wf" &&
+   ! job_if_out=$(ac5_eval "$job_if_wf" live) &&
+   ac5_has "$job_if_out" "ac5-error live-job-condition"; then
+  ok "live workflow rejects a quoted job-level condition"
+else
+  bad "job-level if escaped the daily reporter policy"
 fi
 
 ac5_new_temp
