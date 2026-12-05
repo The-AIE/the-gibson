@@ -141,15 +141,15 @@ Each row names a consumer. An event with no consumer is a finding, not a row.
 |---|---|---|---|
 | PR opened, pushed, ready | App webhook | Reducer registers the work item, marks superseded heads | 1 min |
 | Head worth reviewing | App webhook, or the `review-ready` advisory | Reviewer controller rechecks policy, base and checks, then starts review at that exact head. The advisory means only that `claim-isolation` and `sensors` succeeded. `review-evidence` may still be pending | verdict 4 h Tier A/B, 12 h Tier C from that event |
-| Review evidence posted | `issue_comment` | Merge reducer evaluates that PR only | merge within 15 min of evidence |
+| Review evidence posted | `issue_comment` | Merge reducer evaluates that PR only | merge within 15 min of the PR becoming eligible: approval at the current head and every other merge requirement met. Evidence posted while checks are pending or changes are requested starts no deadline |
 | Push to main | App webhook | Reducer merges base into PRs now behind and re-requests review at the new head | 5 min |
-| PR merged | App webhook | Release the claim, drop `agent-claimed`, unblock dependents only when this merge satisfied their prerequisite, post-merge verify | 5 min |
-| PR closed without merge | App webhook | Release the claim and drop `agent-claimed`. Do not unblock dependents; the prerequisite is not in main | 5 min |
+| PR merged | App webhook | Release the claim, drop `agent-claimed` unless a sibling claim on the issue is still live, unblock dependents only when this merge satisfied their prerequisite, post-merge verify | 5 min |
+| PR closed without merge | App webhook | Release the claim; drop `agent-claimed` unless a sibling claim on the issue is still live. Do not unblock dependents; the prerequisite is not in main | 5 min |
 | Issue closed | App webhook | Parse `Blocked by #N` in open issues, relabel, emit `became-unblocked` | 5 min |
 | Decision label added or removed | App webhook | Upsert or withdraw the decision row | 1 min |
 | Session end, milestone | agent ingest | Record a work event | recorded within 5 min; a missing row is a finding in the next brief |
 | `pr-stuck` (green over 30 min with no review started, open over 48 h, conflicting) | sweeper | Brief and owner alert | alert once, repeat after 12 h |
-| `consumer-silent` (no work event past its limit while ready work exists) | sweeper | Owner alert | 10 min |
+| `consumer-silent` (no work event past its limit while ready work exists, or while the consumer's queue is unknown) | sweeper | Owner alert | 10 min |
 | `pause-unexplained` (no reason) | sweeper | Owner alert, listed in the brief | 10 min |
 | `pause-incomplete` (a reason, but the decision or `until` is missing or invalid) | sweeper | Owner alert, listed in the brief | 10 min |
 | `pause-expired` | sweeper | Owner alert, listed in the brief | 10 min |
@@ -194,10 +194,15 @@ acknowledgement that no executor was positioned to give. Every health signal was
 | Coordinator or dispatcher | scheduler heartbeat | run completes and writes a work event | a lane started or a PR merged | ready work exists and nothing delivered for 24 h |
 | Reviewer controller | process and lock held | review published | verdict at exact head within SLA | green PRs waiting past SLA |
 | Spec Writer | job ran | issue specced or decision filed | dispatch-ready depth within bounds | raw issues and none specced for 24 h |
-| Merge captain | job ran | PR evaluated | PR merged on evidence | evidence present and unmerged past 15 min |
+| Merge captain | job ran | PR evaluated | PR merged on evidence | PR eligible to merge (approval at the current head, every other merge requirement met) and unmerged past 15 min |
 
 "Idle" is a legitimate state only when the queue it serves is empty. The sweeper computes
-that from the inbox, not from the consumer's own report.
+that from the inbox, not from the consumer's own report. An empty inbox is not proof on
+its own: a readiness webhook may never have arrived, and the per-consumer reconcile sweep
+cannot repair that while the consumer is down. So a queue counts as empty only while its
+last reconciliation against current state is within the reconcile cadence. Without one the
+queue is unknown, not idle, and a silent consumer with an unknown queue raises
+`consumer-silent`.
 
 ## What stays on a timer
 
