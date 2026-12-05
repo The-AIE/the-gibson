@@ -84,6 +84,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          VERCEL_TRUSTED_PREVIEW_ORIGIN: ${{ vars.VERCEL_TRUSTED_PREVIEW_ORIGIN }}
         run: |
           set -e
           echo "::add-mask::${VERCEL_AUTOMATION_BYPASS_SECRET:-__unset__}"

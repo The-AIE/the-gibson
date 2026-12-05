@@ -36,6 +36,8 @@ ENVIRONMENT
                                    then contains the secret — mask it before it
                                    reaches a log (`::add-mask::` in Actions) and
                                    never post it in a PR comment.
+  VERCEL_TRUSTED_PREVIEW_ORIGIN    exact HTTPS origin supplied by trusted CI for
+                                   this PR. Required with --bypass.
   CI                               when set, the default timeout is 300s rather
                                    than 120s — a cold Vercel build routinely
                                    takes more than two minutes.
@@ -89,9 +91,6 @@ if [[ -n "$REPO" ]]; then
   REPO_ARGS=(-R "$REPO")
 fi
 
-SHA=$(gh pr view "$PR" "${REPO_ARGS[@]}" --json headRefOid -q .headRefOid)
-[[ -n "$SHA" ]] || die "could not resolve head SHA for PR $PR"
-
 # Try deployments via GraphQL / REST
 # 1) status checks with target URL
 try_checks() {
@@ -142,6 +141,18 @@ try_deployments() {
         # Only a deployment whose latest status is success has a URL worth
         # testing. GitHub lists statuses newest first, so an older success
         # behind a newer pending or failed status does not count.
+        if [[ "$BYPASS" -eq 1 ]]; then
+          local latest state candidate authorized
+          latest=$(gh api "repos/${full}/deployments/${id}/statuses" \
+            --jq '.[0] | [.state, (.environment_url // .target_url // "")] | @tsv' 2>/dev/null) || return 1
+          IFS=$'\t' read -r state candidate <<< "$latest"
+          # An unidentifiable newer deployment cannot give way to an older success.
+          [[ -n "$candidate" ]] || return 1
+          authorized=$(protected_url "$candidate") || continue
+          [[ "$state" == success ]] || return 1
+          printf '%s\n' "$authorized"
+          return 0
+        fi
         url=$(gh api "repos/${full}/deployments/${id}/statuses" \
           --jq '.[0] | select(.state == "success") | .environment_url // .target_url // empty' 2>/dev/null || true)
         if [[ -n "$url" && "$url" != "null" ]]; then
@@ -152,10 +163,52 @@ try_deployments() {
   return 1
 }
 
+# A bypass credential can only leave for the exact origin designated by the caller.
+# With no candidate, validate configuration before making any network request.
+protected_url() {
+  node - "$@" <<'JS'
+const rawOrigin = process.env.VERCEL_TRUSTED_PREVIEW_ORIGIN || "";
+const candidate = process.argv[2];
+
+function httpsUrl(raw) {
+  if (!/^https:\/\//i.test(raw) || /[\u0000-\u0020\u007f\\#]/.test(raw)) throw Error();
+  const url = new URL(raw);
+  if (url.protocol !== "https:" || url.username || url.password || url.hostname.includes("*")) throw Error();
+  return url;
+}
+
+try {
+  if (!/^https:\/\/[^/?#@]+\/?$/i.test(rawOrigin)) throw Error();
+  const trusted = httpsUrl(rawOrigin);
+  if (candidate === undefined) process.exit(0);
+  const url = httpsUrl(candidate);
+  if (url.origin !== trusted.origin) process.exit(1);
+  url.searchParams.set("x-vercel-protection-bypass", process.env.VERCEL_AUTOMATION_BYPASS_SECRET);
+  url.searchParams.set("x-vercel-set-bypass-cookie", "true");
+  process.stdout.write(url.origin + (url.pathname === "/" ? "" : url.pathname) + url.search);
+} catch {
+  process.exit(1);
+}
+JS
+}
+
+if [[ "$BYPASS" -eq 1 ]]; then
+  [[ -n "${VERCEL_AUTOMATION_BYPASS_SECRET:-}" ]] || die "--bypass needs VERCEL_AUTOMATION_BYPASS_SECRET"
+  protected_url || die "--bypass needs an exact HTTPS VERCEL_TRUSTED_PREVIEW_ORIGIN from the trusted CI caller"
+fi
+
+SHA=$(gh pr view "$PR" "${REPO_ARGS[@]}" --json headRefOid -q .headRefOid)
+[[ -n "$SHA" ]] || die "could not resolve head SHA for PR $PR"
+
 deadline=$(( $(date +%s) + TIMEOUT ))
 while [[ $(date +%s) -lt $deadline ]]; do
-  url=$(try_checks || true)
-  if [[ -z "${url:-}" ]]; then
+  url=""
+  # Plain lookup keeps its fast path. Active probes and credentials require a
+  # successful deployment status on the exact PR head, even if a check is green.
+  if [[ "$PROBE" -eq 0 && "$BYPASS" -eq 0 ]]; then
+    url=$(try_checks || true)
+  fi
+  if [[ -z "$url" ]]; then
     url=$(try_deployments || true)
   fi
   # Human-readable CLI output can supply a plain lookup result only.
@@ -165,24 +218,21 @@ while [[ $(date +%s) -lt $deadline ]]; do
     fi
   fi
   if [[ -n "${url:-}" ]]; then
-    url=$(echo "$url" | head -n1)
-    if [[ "$BYPASS" -eq 1 ]]; then
-      [[ -n "${VERCEL_AUTOMATION_BYPASS_SECRET:-}" ]] ||
-        die "--bypass needs VERCEL_AUTOMATION_BYPASS_SECRET (Vercel → Project → Settings → Deployment Protection)"
-      sep='?'
-      [[ "$url" == *\?* ]] && sep='&'
-      url="${url}${sep}x-vercel-protection-bypass=${VERCEL_AUTOMATION_BYPASS_SECRET}&x-vercel-set-bypass-cookie=true"
-    fi
     if [[ "$PROBE" -eq 1 ]]; then
       command -v curl >/dev/null 2>&1 || die "curl required for --probe"
-      if ! code=$(curl -s -o /dev/null -w '%{http_code}' -L --max-time 30 "$url" 2>/dev/null); then
+      redirect_args=(-L)
+      if [[ "$BYPASS" -eq 1 ]]; then redirect_args=(--max-redirs 0); fi
+      if ! code=$(curl -q -s -o /dev/null -w '%{http_code}' "${redirect_args[@]}" --max-time 30 "$url" 2>/dev/null); then
         die "preview did not respond within 30s — do not grade an unreachable target"
       fi
       case "$code" in
         401|403)
           die "preview is behind Vercel Deployment Protection (HTTP $code) — set VERCEL_AUTOMATION_BYPASS_SECRET and pass --bypass. A protected preview is a missing result, not a pass"
           ;;
-        [23][0-9][0-9]) ;;
+        2[0-9][0-9]) ;;
+        3[0-9][0-9])
+          [[ "$BYPASS" -eq 0 ]] || die "protected preview returned a redirect"
+          ;;
         *)
           die "preview did not respond with HTTP 200–399 — do not grade an unreachable target"
           ;;
@@ -194,4 +244,7 @@ while [[ $(date +%s) -lt $deadline ]]; do
   sleep 5
 done
 
+if [[ "$BYPASS" -eq 1 ]]; then
+  die "no preview URL with a current successful deployment matching VERCEL_TRUSTED_PREVIEW_ORIGIN for PR $PR"
+fi
 die "no preview URL for PR $PR (sha $SHA) within ${TIMEOUT}s — do not invent one"
