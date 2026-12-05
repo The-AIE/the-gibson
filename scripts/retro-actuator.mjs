@@ -65,63 +65,18 @@ const REPORT_SCHEMA = "gibson.retro-actuator-report.v1";
 const STATE_SCHEMA = "gibson.retro-actuator-state.v1";
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const GH_CREATE_TIMEOUT_MS = 15000;
-// After the timeout the whole gh process group gets SIGTERM, then SIGKILL
-// once this grace has passed.
-const GH_KILL_GRACE_MS = 500;
-// Slack for the supervisor itself on top of timeout plus grace.
-const GH_SUPERVISOR_MARGIN_MS = 5000;
-const GH_MAX_OUTPUT_BYTES = 1024 * 1024;
-// Runs gh as the leader of its own process group, with its stdout in a file
-// and no pipe to this process. spawnSync's own timeout signals only the direct
-// child, and a grandchild that keeps a pipe open can hold a synchronous call
-// past it. On expiry the supervisor signals the group, so nothing gh started
-// outlives the timeout (docs/liveness-contract.md, clause 4), and it reports
-// one JSON line. The caller stays synchronous and keeps the lock it holds.
+// Runs gh as the leader of its own process group, stdout in a file. On expiry it stops the
+// whole group (docs/liveness-contract.md, clause 4): SIGTERM, then SIGKILL after 500 ms.
 const GH_SUPERVISOR = `
-const { spawn } = require("node:child_process");
-const fs = require("node:fs");
-const [outPath, timeoutMs, graceMs, ...ghArgs] = process.argv.slice(1);
-let done = false;
-let timedOut = false;
-let child = null;
-const finish = (report) => {
-  if (done) return;
-  done = true;
-  process.stdout.write(JSON.stringify(report) + "\\n", () => process.exit(0));
-};
-const signalGroup = (signal) => {
-  try {
-    process.kill(-child.pid, signal);
-  } catch {
-    /* the group is already gone */
-  }
-};
-let outFd;
-try {
-  outFd = fs.openSync(outPath, "a");
-  child = spawn("gh", ghArgs, { detached: true, stdio: ["ignore", outFd, "ignore"] });
-} catch (error) {
-  finish({ started: false, code: String((error && error.code) || "ESPAWN") });
-}
-if (child) {
-  child.on("error", (error) => {
-    finish({ started: Boolean(child.pid), code: String((error && error.code) || "ESPAWN") });
-  });
-  child.on("exit", (status, signal) => {
-    if (timedOut) signalGroup("SIGKILL");
-    finish({ started: true, status, signal, timedOut });
-  });
-  if (child.pid) {
-    setTimeout(() => {
-      timedOut = true;
-      signalGroup("SIGTERM");
-      setTimeout(() => {
-        signalGroup("SIGKILL");
-        finish({ started: true, status: null, signal: "SIGKILL", timedOut: true });
-      }, Number(graceMs));
-    }, Number(timeoutMs));
-  }
-}
+const [out, ms, ...args] = process.argv.slice(1);
+let late = false, sent = false;
+const done = (r) => sent || (sent = process.stdout.write(JSON.stringify(r), () => process.exit(0)) || true);
+const gh = require("node:child_process").spawn("gh", args, { detached: true, stdio: ["ignore", require("node:fs").openSync(out, "a"), "ignore"] });
+const stop = (sig) => { try { process.kill(-gh.pid, sig); } catch {} };
+gh.on("error", (e) => done({ started: Boolean(gh.pid), code: String(e.code) }));
+gh.on("exit", (status) => { if (late) stop("SIGKILL"); done({ started: true, status, late }); });
+const kill = () => { stop("SIGKILL"); done({ started: true, status: null, late }); };
+setTimeout(() => { late = true; stop("SIGTERM"); setTimeout(kill, 500); }, Number(ms));
 `;
 const DEFAULT_REPAIR_BUDGET = 2;
 const MAX_EVENT_BYTES = 2 * 1024 * 1024;
@@ -1164,51 +1119,22 @@ function fillReport(state, report) {
   }
 }
 
-// Runs `gh <args>` under the supervisor above and returns
-// { ok, neverStarted, stdout }. `neverStarted` is true only on positive
-// evidence that gh did not run: the supervisor reported a failed spawn with no
-// pid, or the supervisor itself could not be started. Everything else that is
-// not a clean exit 0 (a timeout, a signal, oversized output, an unreadable
-// supervisor report) leaves `neverStarted` false: the issue may exist.
+// neverStarted needs positive evidence: a failed spawn with no pid, or a supervisor that could
+// not start. Any other failure (timeout, signal, non-zero exit, oversized output) may have opened the issue.
 function runGhBounded(args, timeoutMs) {
-  const outPath = join(
-    tmpdir(),
-    `retro-actuator-gh-out-${process.pid}-${randomBytes(4).toString("hex")}.txt`
-  );
+  const outPath = join(tmpdir(), `retro-actuator-gh-${process.pid}-${randomBytes(4).toString("hex")}.txt`);
   writeFileSync(outPath, "", { mode: 0o600, flag: "wx" });
   try {
-    const sup = spawnSync(
-      process.execPath,
-      ["-e", GH_SUPERVISOR, outPath, String(timeoutMs), String(GH_KILL_GRACE_MS), ...args],
-      {
-        encoding: "utf8",
-        timeout: timeoutMs + GH_KILL_GRACE_MS + GH_SUPERVISOR_MARGIN_MS,
-        killSignal: "SIGKILL",
-        stdio: ["ignore", "pipe", "ignore"],
-      }
-    );
-    if (sup.error && !sup.pid && sup.error.code !== "ETIMEDOUT" && sup.error.code !== "ENOBUFS") {
-      return { ok: false, neverStarted: true, stdout: "" };
-    }
-    let reported = null;
-    try {
-      reported = JSON.parse(String(sup.stdout || "").trim());
-    } catch {
-      /* no readable report: treated as started below */
-    }
-    if (!reported || typeof reported !== "object") return { ok: false, neverStarted: false, stdout: "" };
-    if (reported.started === false) return { ok: false, neverStarted: true, stdout: "" };
-    if (reported.timedOut || reported.code || reported.signal || reported.status !== 0) {
-      return { ok: false, neverStarted: false, stdout: "" };
-    }
-    if (statSync(outPath).size > GH_MAX_OUTPUT_BYTES) return { ok: false, neverStarted: false, stdout: "" };
-    return { ok: true, neverStarted: false, stdout: readFileSync(outPath, "utf8") };
+    const sup = spawnSync(process.execPath, ["-e", GH_SUPERVISOR, outPath, String(timeoutMs), ...args], {
+      encoding: "utf8", timeout: timeoutMs + 5500, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"],
+    });
+    let r = null; // no readable report is treated as started
+    try { r = JSON.parse(sup.stdout); } catch { r = null; }
+    const neverStarted = r ? r.started === false : Boolean(sup.error && !sup.pid && sup.error.code !== "ETIMEDOUT");
+    const ok = Boolean(r && r.started && r.status === 0 && !r.late && statSync(outPath).size <= 1024 * 1024);
+    return { ok, neverStarted, stdout: ok ? readFileSync(outPath, "utf8") : "" };
   } finally {
-    try {
-      unlinkSync(outPath);
-    } catch {
-      /* temp output already gone */
-    }
+    try { unlinkSync(outPath); } catch { /* temp output already gone */ }
   }
 }
 
@@ -1248,10 +1174,8 @@ function applyIssues(state, report, persist) {
       }
       let result;
       try {
-        result = runGhBounded(
-          ["issue", "create", "--repo", inc.repo, "--title", request.title, "--body-file", bodyPath],
-          ghCreateTimeoutMs()
-        );
+        const ghArgs = ["issue", "create", "--repo", inc.repo, "--title", request.title, "--body-file", bodyPath];
+        result = runGhBounded(ghArgs, ghCreateTimeoutMs());
       } finally {
         try {
           unlinkSync(bodyPath);
