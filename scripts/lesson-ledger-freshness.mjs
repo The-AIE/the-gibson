@@ -304,7 +304,7 @@ function loadActivity(path) {
     if (!row || typeof row !== "object" || typeof row.committedAt !== "string") {
       return { available: false, reason: "activity-unparseable", merges: [] };
     }
-    if (Number.isNaN(Date.parse(row.committedAt))) {
+    if (Number.isNaN(parseInstant(row.committedAt))) {
       return { available: false, reason: "activity-unparseable", merges: [] };
     }
     if (row.sha !== undefined && (typeof row.sha !== "string" || !/^[0-9a-f]{40}$/.test(row.sha))) {
@@ -313,6 +313,31 @@ function loadActivity(path) {
     merges.push({ sha: row.sha || "", committedAt: row.committedAt });
   }
   return { available: true, reason: "ok", merges };
+}
+
+/**
+ * Parse an ISO-8601 instant strictly. Date.parse alone normalizes an
+ * impossible calendar date (2026-02-30 becomes March 2) instead of rejecting
+ * it, so the grammar, the calendar date, the clock and the offset are each
+ * checked here. Returns epoch milliseconds, or NaN.
+ * @param {unknown} text
+ */
+export function parseInstant(text) {
+  if (typeof text !== "string") return Number.NaN;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/.exec(text.trim());
+  if (!m) return Number.NaN;
+  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
+  if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) return Number.NaN;
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) {
+    return Number.NaN;
+  }
+  if (m[8] !== "Z") {
+    const offsetHours = Number(m[8].slice(1, 3));
+    const offsetMinutes = Number(m[8].slice(4, 6));
+    if (offsetHours > 23 || offsetMinutes > 59) return Number.NaN;
+  }
+  return Date.parse(text.trim());
 }
 
 function freshnessUnknown(reason) {
@@ -496,7 +521,13 @@ function loadGitSnapshot(root, ref, lessonsRel, windowStartMs) {
   if (shallow.stdout.trim() === "true") { // MUTATION_SHALLOW
     return { activity: { available: false, reason: "shallow-history", merges: [] }, priorText: null };
   }
-  const before = git(root, ["rev-list", "-1", `--before=${new Date(windowStartMs).toISOString()}`, ref]);
+  // git's --before includes a commit dated exactly at the cutoff, and commit
+  // dates have one-second precision. The prior snapshot must be strictly
+  // older than the window start, so the cutoff is the last whole second
+  // before it. A commit at the window start is activity inside the window
+  // and must not also be the prior ledger.
+  const lastSecondBefore = Math.ceil(windowStartMs / 1000) - 1;
+  const before = git(root, ["rev-list", "-1", `--before=${new Date(lastSecondBefore * 1000).toISOString()}`, ref]);
   if (!before.ok) return { activity: { available: false, reason: "activity-unavailable", merges: [] }, priorText: null };
   const beforeSha = before.stdout.trim();
   const roots = git(root, ["rev-list", "--max-parents=0", ref]);
@@ -536,7 +567,7 @@ function loadGitSnapshot(root, ref, lessonsRel, windowStartMs) {
     if (tab < 1) return { activity: { available: false, reason: "activity-unparseable", merges: [] }, priorText: null };
     const sha = line.slice(0, tab);
     const committedAt = line.slice(tab + 1).trim();
-    if (!/^[0-9a-f]{40}$/.test(sha) || Number.isNaN(Date.parse(committedAt))) {
+    if (!/^[0-9a-f]{40}$/.test(sha) || Number.isNaN(parseInstant(committedAt))) {
       return { activity: { available: false, reason: "activity-unparseable", merges: [] }, priorText: null };
     }
     merges.push({ sha, committedAt });
@@ -666,7 +697,7 @@ function main(argv) {
   const windowDaysOverride = opt.windowDays ? positiveInt(opt.windowDays, "--window-days") : null;
   let nowMs;
   if (opt.now) {
-    nowMs = Date.parse(opt.now);
+    nowMs = parseInstant(opt.now);
     if (Number.isNaN(nowMs)) dieUsage("--now must be an ISO timestamp");
   } else if (opt.fixture || explicit) {
     dieUsage("--now is required with --fixture or --lessons");
@@ -742,5 +773,7 @@ function main(argv) {
 }
 
 if (isMain()) {
-  process.exit(main(process.argv.slice(2)));
+  // Set the exit code and return, so a report piped through `tee` drains
+  // before the process ends. process.exit() can cut off pending stdout.
+  process.exitCode = main(process.argv.slice(2));
 }

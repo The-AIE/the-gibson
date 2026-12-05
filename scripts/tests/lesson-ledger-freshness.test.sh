@@ -617,6 +617,21 @@ run_sensor --root "$ROOT/edge" --now "$NOW" --baseline "$BASE"
 expect_has "git commit on the window boundary counts" "mergesInWindow: 1"
 expect_has "git commit on the window boundary is stale" "freshness: stale"
 
+# Intake committed exactly at the window start is activity inside the window.
+# It must not also be the prior ledger, or the heading delta is zero and the
+# sensor calls real intake stale.
+init_repo "$ROOT/edge-intake" main
+mkdir -p "$ROOT/edge-intake/memory"
+cp "$TWO" "$ROOT/edge-intake/memory/LESSONS.md"
+commit_at "$ROOT/edge-intake" "2026-09-01T00:00:00Z" "prior ledger"
+printf '\n## L-012 · 2026-10-11 · boundary-intake\n**Status:** fixed\n**Tags:** #fixture\n' >>"$ROOT/edge-intake/memory/LESSONS.md"
+commit_at "$ROOT/edge-intake" "2026-10-11T00:00:00Z" "intake on the boundary"
+run_sensor --root "$ROOT/edge-intake" --now "$NOW" --baseline "$BASE"
+expect_has "git intake on the window boundary counts as activity" "mergesInWindow: 1"
+expect_has "git intake on the window boundary is a new heading" "newHeadings: 1"
+expect_has "git intake on the window boundary is healthy" "freshness: healthy"
+expect_lacks "git intake on the window boundary is not stale" "freshness: stale"
+
 init_repo "$ROOT/before" main
 mkdir -p "$ROOT/before/memory"
 cp "$TWO" "$ROOT/before/memory/LESSONS.md"
@@ -934,6 +949,38 @@ prove fall \
     debtReason: debtCount < baseline.proseOnlyCount ? "below-baseline" : "ok", // MUTATION_FALL' \
   'debtRatchet: ok' 'debtRatchet: over' flip \
   --fixture "$FIX/fenced-status" --now "$NOW" --baseline "$BASE"
+
+echo "# calendar-valid timestamps and drained stdout"
+# Date.parse turns 2026-02-30 into March 2. An impossible activity date must
+# make the observation unknown, not be read as a later commit and ignored.
+printf '%s\n' "{\"available\":true,\"merges\":[{\"sha\":\"$SHA_A\",\"committedAt\":\"2026-02-30T00:00:00.000Z\"}]}" >"$ROOT/impossible-date.json"
+run_sensor --lessons "$FIX/inactivity/lessons.md" --prior-lessons "$FIX/inactivity/prior-lessons.md" --activity "$ROOT/impossible-date.json" --now "2026-03-01T00:00:00.000Z" --baseline "$BASE"
+expect_rc "impossible activity date exits 1" 1
+expect_has "impossible activity date is unknown" "freshness: unknown"
+expect_has "impossible activity date reason" "reason: activity-unparseable"
+expect_lacks "impossible activity date is not healthy" "freshness: healthy"
+for bad_now in "2026-02-30T00:00:00Z" "2026-13-01T00:00:00Z" "2026-10-25T24:00:00Z" "2026-10-25" "2026-10-25T00:00:00+24:00"; do
+  run_sensor --fixture "$FIX/inactivity" --now "$bad_now" --baseline "$BASE"
+  expect_rc "--now $bad_now is a usage error" 2
+done
+for good_now in "2026-10-25T00:00:00Z" "2026-10-25T00:00:00+00:00" "2024-02-29T12:00:00.5-05:00"; do
+  run_sensor --fixture "$FIX/inactivity" --now "$good_now" --baseline "$BASE"
+  if [[ "$RUN_RC" -ne 2 ]]; then ok "--now $good_now is accepted"; else bad "--now $good_now is accepted (rc=2)"; fi
+done
+# The report must arrive whole through a pipe with a slow reader. The script
+# sets process.exitCode instead of calling process.exit() after the write.
+node "$SENSOR" --fixture "$FIX/inactivity" --now "$NOW" --baseline "$BASE" >"$ROOT/direct.out" 2>/dev/null || true
+node "$SENSOR" --fixture "$FIX/inactivity" --now "$NOW" --baseline "$BASE" 2>/dev/null | { sleep 0.3; cat; } >"$ROOT/piped.out" || true
+if [[ -s "$ROOT/direct.out" ]] && cmp -s "$ROOT/direct.out" "$ROOT/piped.out"; then
+  ok "report through a slow pipe matches the direct report"
+else
+  bad "report through a slow pipe matches the direct report"
+fi
+if grep -q 'process\.exit(main(' "$SENSOR"; then
+  bad "main() result is set as process.exitCode, not passed to process.exit()"
+else
+  ok "main() result is set as process.exitCode, not passed to process.exit()"
+fi
 
 echo "lesson-ledger-freshness.test.sh: $PASS passed, $FAIL failed"
 if [[ "$FAIL" -ne 0 ]]; then
