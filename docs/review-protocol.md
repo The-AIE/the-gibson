@@ -28,8 +28,11 @@ posting an owner's approval comment.
 
 A blocker names a reachable trigger, wrong outcome and file:line or unmet
 acceptance criterion. Nits, speculative risks and optional improvements are
-notes; a real defect is still blocking when labeled "Minor". Read the actual
-findings rather than turning every comment into another repair round.
+notes; a real defect is still blocking when labeled "Minor". The one exception
+is a defect that already exists on the base and that no changed line reaches or
+makes worse: the reviewer files it as `kind: pre-existing` with its `trigger:`
+and `base:` evidence, and it does not block (`playbooks/reviewer.md`). Read the
+actual findings rather than turning every comment into another repair round.
 
 ## Repair and service failures
 
