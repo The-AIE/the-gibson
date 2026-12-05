@@ -4,6 +4,10 @@ set -euo pipefail
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/../.." && pwd)
 cd "$REPO_ROOT"
+if ! python3 -c 'import yaml' 2>/dev/null; then
+  echo "sensor-health.test.sh: Python 3 with PyYAML is required" >&2
+  exit 1
+fi
 PASS=0
 FAIL=0
 ok() { echo "  ok — $*"; PASS=$((PASS + 1)); }
