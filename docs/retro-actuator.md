@@ -112,8 +112,10 @@ body to a temp file, then saves the request as `creating`, then starts `gh`.
 If that save fails, the temp file is removed and the request stays `planned`.
 If `gh` never starts, the request returns to `planned` and a later `--apply`
 may try again. If `gh` starts and fails, or returns success without an issue
-URL, the request stays `creating`. The next `--apply` sees that marker and
-does not open a second issue. The same marker covers a process that dies after
+URL, the request stays `creating`. `gh` runs in its own process group with a
+15 second limit. When the limit passes, the program stops that whole group,
+including anything `gh` started, and the request stays `creating`. The next
+`--apply` sees that marker and does not open a second issue. The same marker covers a process that dies after
 GitHub has created the issue. Dry-run still writes the state file, so a second
 dry-run against the same `--state` path dedups.
 

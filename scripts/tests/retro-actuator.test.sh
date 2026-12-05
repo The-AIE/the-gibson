@@ -88,6 +88,13 @@ case "$mode" in
     printf '%s\n' 'https://github.com/The-AIE/the-gibson/issues/569'
     exit 0
     ;;
+  tree)
+    # A child that outlives gh and holds gh's stdout open.
+    sleep 30 &
+    printf '%s\n' "$!" > "${GH_TREE_PID_FILE:?}"
+    wait
+    exit 0
+    ;;
   snapshot)
     if [[ -z "${RETRO_STATE_PATH:-}" || -z "${RETRO_STATE_SNAPSHOT:-}" ]]; then
       exit 97
@@ -1059,6 +1066,45 @@ check "a create that never started can be retried" 0 \
   --apply --events "$FIX/two-attempts.jsonl" --state "$TMP/no-gh.json" --now "$NOW0" --root "$REPO_ROOT" --repair-budget 2 --escalate-to duty-human
 expect_state "retried create is stored" "$TMP/no-gh.json" \
   'Object.values(s.incidents)[0].issue_requests[0].status==="created"'
+
+# The timeout stops everything gh started, not only gh (liveness clause 4).
+# The stub leaves a background child holding its stdout; that child must be
+# gone after the timed-out create, and the create must not wait for it.
+GH_MODE=tree
+export RETRO_GH_CREATE_TIMEOUT_MS=300
+export GH_TREE_PID_FILE="$TMP/gh-tree.pid"
+rm -f "$GH_TREE_PID_FILE"
+: > "$GH_LOG"
+tree_start=$(node -e 'process.stdout.write(String(Date.now()))')
+check "a timed-out gh create with a lingering child stays creating" 3 \
+  'r.evaluation==="UNKNOWN" && r.unknown_reason==="gh issue create failed" && r.gh_invocations===1' \
+  --apply --events "$FIX/two-attempts.jsonl" --state "$TMP/gh-tree.json" --now "$NOW0" --root "$REPO_ROOT" --repair-budget 2 --escalate-to duty-human
+tree_elapsed=$(( $(node -e 'process.stdout.write(String(Date.now()))') - tree_start ))
+expect_state "timed-out create with a lingering child is not retry-safe" "$TMP/gh-tree.json" \
+  'Object.values(s.incidents)[0].issue_requests[0].status==="creating"'
+if [[ "$tree_elapsed" -lt 5000 ]]; then
+  ok "the create returned without waiting for the lingering child (${tree_elapsed}ms)"
+else
+  bad "the create returned without waiting for the lingering child (${tree_elapsed}ms)"
+fi
+tree_pid=$(cat "$GH_TREE_PID_FILE" 2>/dev/null || true)
+tree_gone=0
+if [[ "$tree_pid" =~ ^[0-9]+$ ]]; then
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if ! kill -0 "$tree_pid" 2>/dev/null; then tree_gone=1; break; fi
+    sleep 0.1
+  done
+  if [[ "$tree_gone" -eq 1 ]]; then
+    ok "the timeout stopped the child that gh started"
+  else
+    kill -9 "$tree_pid" 2>/dev/null || true
+    bad "the timeout stopped the child that gh started (pid $tree_pid still alive)"
+  fi
+else
+  bad "the gh stub recorded its child pid (got '$tree_pid')"
+fi
+unset RETRO_GH_CREATE_TIMEOUT_MS GH_TREE_PID_FILE
+GH_MODE=ok
 
 GH_MODE=snapshot
 export RETRO_STATE_PATH="$TMP/snap-apply.json"
