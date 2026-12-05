@@ -10,7 +10,8 @@ WHAT IT DOES
   Looks up GitHub deployment statuses for the PR head SHA and prints the
   first matching Vercel preview environment URL. Plain URL lookup may fall
   back to `vercel inspect`. Probes use a SHA-scoped GitHub deployment and
-  make one HTTPS request. Without an explicit trusted origin, a public probe
+  accept a final HTTPS 2xx. A public probe can follow same-origin redirects.
+  Without an explicit trusted origin, a public probe
   requires a Vercel bot status and a direct vercel.app preview host.
 
   Only a deployment whose latest status is **success** counts. A queued, building,
@@ -48,7 +49,7 @@ USAGE
   preview-url.sh --help
 
   --bypass  append the Vercel automation bypass parameters (needs the secret)
-  --probe   fetch the URL once before printing it; requires curl and HTTP 200–399.
+  --probe   verify the final response before printing the URL; requires curl and HTTP 2xx.
             A 401/403 is reported as
             protection rather than returned, so the caller fails loudly instead
             of grading a login page
@@ -189,7 +190,7 @@ try {
   if (trusted ? url.origin !== trusted.origin : (!url.hostname.endsWith(".vercel.app") || url.port)) process.exit(1);
   if (bypass) {
     url.searchParams.set("x-vercel-protection-bypass", process.env.VERCEL_AUTOMATION_BYPASS_SECRET);
-    url.searchParams.set("x-vercel-set-bypass-cookie", "true");
+    url.searchParams.delete("x-vercel-set-bypass-cookie");
   }
   process.stdout.write(url.origin + (url.pathname === "/" ? "" : url.pathname) + url.search);
 } catch {
@@ -228,23 +229,41 @@ while [[ $(date +%s) -lt $deadline ]]; do
   if [[ -n "${url:-}" ]]; then
     if [[ "$PROBE" -eq 1 ]]; then
       command -v curl >/dev/null 2>&1 || die "curl required for --probe"
-      if ! code=$(curl -q -s -o /dev/null -w '%{http_code}' --max-redirs 0 --max-time 30 "$url" 2>/dev/null); then
-        die "preview did not respond within 30s — do not grade an unreachable target"
-      fi
-      case "$code" in
-        401|403)
-          die "preview is behind Vercel Deployment Protection (HTTP $code) — set VERCEL_AUTOMATION_BYPASS_SECRET and pass --bypass. A protected preview is a missing result, not a pass"
-          ;;
-        2[0-9][0-9]) ;;
-        3[0-9][0-9])
-          [[ "$BYPASS" -eq 0 ]] || die "protected preview returned a redirect"
-          ;;
-        *)
-          die "preview did not respond with HTTP 200–399 — do not grade an unreachable target"
-          ;;
-      esac
+      origin_url="$url"
+      probe_deadline=$((SECONDS + 30))
+      redirects=0
+      while :; do
+        remaining=$((probe_deadline - SECONDS))
+        if [[ "$remaining" -le 0 ]] || ! result=$(curl -q -s -o /dev/null -w '%{http_code}\n%{redirect_url}' --max-redirs 0 --max-time "$remaining" "$url" 2>/dev/null); then
+          die "preview did not respond within 30s — do not grade an unreachable target"
+        fi
+        code=${result%%$'\n'*}
+        case "$code" in
+          401|403)
+            die "preview is behind Vercel Deployment Protection (HTTP $code) — set VERCEL_AUTOMATION_BYPASS_SECRET and pass --bypass. A protected preview is a missing result, not a pass"
+            ;;
+          2[0-9][0-9]) break ;;
+          3[0-9][0-9])
+            [[ "$BYPASS" -eq 0 ]] || die "protected preview returned a redirect"
+            [[ "$result" == *$'\n'* && "$redirects" -lt 5 ]] || die "preview redirect has no usable destination or exceeded the redirect limit"
+            url=$(node -e '
+              try {
+                const target = new URL(process.argv[2]);
+                if (target.origin !== new URL(process.argv[1]).origin || target.username || target.password) process.exit(1);
+                target.hash = "";
+                process.stdout.write(target.href);
+              } catch { process.exit(1); }
+            ' "$origin_url" "${result#*$'\n'}") || die "preview redirected outside its verified origin"
+            redirects=$((redirects + 1))
+            ;;
+          *) die "preview did not respond with HTTP 200–399 — do not grade an unreachable target" ;;
+        esac
+      done
     fi
-    echo "$url"
+    # Browser callers need the cookie-setting redirect. A direct readiness
+    # probe uses only the bypass parameter so it can observe the actual page.
+    if [[ "$BYPASS" -eq 1 ]]; then url="$url&x-vercel-set-bypass-cookie=true"; fi
+    printf '%s\n' "$url"
     exit 0
   fi
   sleep 5

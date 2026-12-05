@@ -79,12 +79,20 @@ cat > "$ROOT/curl-stub" <<'STUB'
 #!/usr/bin/env bash
 set -uo pipefail
 printf '%s\n' "$$" >> "$STUB_PIDS"
-flags='--max-redirs 0'
 echo attempted >> "$FIXTURE_DIR/curl-attempts.log"
-[[ "$*" == "-q -s -o /dev/null -w %{http_code} $flags --max-time 30 $EXPECTED_PROBE_URL" ]] || exit 94
-printf 'curl -q -s -o /dev/null -w %%{http_code} %s --max-time 30 [redacted]\n' "$flags" >> "$FIXTURE_DIR/curl.log"
+[[ "$#" == 11 && "$1 $2 $3 $4 $5" == "-q -s -o /dev/null -w" && "$6" == '%{http_code}\n%{redirect_url}' ]] || exit 94
+[[ "$7 $8 $9" == "--max-redirs 0 --max-time" && "${10}" =~ ^[0-9]+$ && "${10}" -ge 1 && "${10}" -le 30 ]] || exit 94
+code="$HTTP_CODE"
+dest="${REDIRECT_TO:-}"
+if [[ -n "$dest" && "${11}" == "$dest" ]]; then
+  code="$REDIRECT_CODE"
+  dest=""
+else
+  [[ "${11}" == "$EXPECTED_PROBE_URL" ]] || exit 94
+fi
+echo 'curl verified URL with no automatic redirects' >> "$FIXTURE_DIR/curl.log"
 if [[ "$CURL_EXIT" != 0 ]]; then printf '%s\n' "$EXPECTED_PROBE_URL" >&2; fi
-printf '%s' "$HTTP_CODE"
+printf '%s\n%s' "$code" "$dest"
 exit "$CURL_EXIT"
 STUB
 
@@ -126,6 +134,7 @@ reset_case() {
   printf '[{"state":"success","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/101.json"
   printf '[{"state":"success","environment_url":"%s"}]\n' "$LAST_URL" > "$FIXTURE_DIR/102.json"
   export CHECKS_EXIT=0 ID_TERMINATOR=none CURL_EXIT=0 HTTP_CODE=200
+  export REDIRECT_TO="" REDIRECT_CODE=200
   export EXPECTED_PROBE_URL="$DEPLOY_URL"
   BYPASS_SECRET=""
   export VERCEL_TRUSTED_PREVIEW_ORIGIN="$DEPLOY_URL"
@@ -264,7 +273,7 @@ for curl_exit in 7 6 28; do
     CURL_EXIT="$curl_exit"
     HTTP_CODE="$code"
     run_case "AC3 curl exit $curl_exit output ${code:-empty}" 1 '' "$FIRST_VERIFIED" 'did not respond' --probe
-    eq 'AC3 curl invocation' "$(cat "$FIXTURE_DIR/curl.log")" 'curl -q -s -o /dev/null -w %{http_code} --max-redirs 0 --max-time 30 [redacted]'
+    eq 'AC3 curl invocation' "$(cat "$FIXTURE_DIR/curl.log")" 'curl verified URL with no automatic redirects'
   done
 done
 
@@ -274,12 +283,33 @@ for code in 000 '' invalid 000000 199 400 404 429 500 600 2000 '200 extra'; do
   run_case "AC3 rejected HTTP ${code:-empty}" 1 '' "$FIRST_VERIFIED" 'did not respond' --probe
 done
 
-for code in 200 204 301 299 399; do
+for code in 200 204 299; do
   reset_case "code-$code"
   HTTP_CODE="$code"
   run_case "AC3 accepted HTTP $code" 0 "$DEPLOY_URL" "$FIRST_VERIFIED" '' --probe
-  eq 'AC3 curl invocation' "$(cat "$FIXTURE_DIR/curl.log")" 'curl -q -s -o /dev/null -w %{http_code} --max-redirs 0 --max-time 30 [redacted]'
+  eq 'AC3 curl invocation' "$(cat "$FIXTURE_DIR/curl.log")" 'curl verified URL with no automatic redirects'
 done
+
+for final_code in 200 403; do
+  reset_case "redirect-$final_code"
+  HTTP_CODE=301
+  REDIRECT_TO="$DEPLOY_URL/ready"
+  REDIRECT_CODE="$final_code"
+  if [[ "$final_code" == 200 ]]; then
+    run_case 'follow verified public redirect to 200' 0 "$REDIRECT_TO" "$FIRST_VERIFIED" '' --probe
+  else
+    run_case 'public redirect ending at a login wall fails' 1 '' "$FIRST_VERIFIED" 'Vercel Deployment Protection' --probe
+  fi
+done
+reset_case public-cross-origin-redirect
+HTTP_CODE=302
+REDIRECT_TO="$LAST_URL/ready"
+run_case 'public redirect cannot leave verified origin' 1 '' "$FIRST_VERIFIED" 'outside its verified origin' --probe
+eq 'no cross-origin follow-up' "$(wc -l < "$FIXTURE_DIR/curl-attempts.log" | tr -d ' ')" '1'
+
+reset_case redirect-without-location
+HTTP_CODE=399
+run_case 'public redirect without a destination fails' 1 '' "$FIRST_VERIFIED" 'no usable destination' --probe
 
 reset_case no-curl
 rm "$BIN/curl"
@@ -312,8 +342,8 @@ done
 for scenario in success checks-failure curl-failure protected invalid no-curl no-preview; do
   reset_case "canary-$scenario"
   BYPASS_SECRET="preview-canary-${ROOT##*/}-$scenario"
-  EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=$BYPASS_SECRET&x-vercel-set-bypass-cookie=true"
-  expected_url="$EXPECTED_PROBE_URL"
+  EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=$BYPASS_SECRET"
+  expected_url="$EXPECTED_PROBE_URL&x-vercel-set-bypass-cookie=true"
   expected_exit=0
   expected_error=''
   expected_calls="$FIRST_VERIFIED"
@@ -384,8 +414,8 @@ printf '[{"state":"success","environment_url":"","target_url":"%s"}]\n' "$DEPLOY
 printf '[{"state":"success","environment_url":"","target_url":"%s"}]\n' "$LAST_URL" > "$FIXTURE_DIR/102.json"
 VERCEL_TRUSTED_PREVIEW_ORIGIN="$LAST_URL"
 BYPASS_SECRET=offline-canary
-EXPECTED_PROBE_URL="$LAST_URL?x-vercel-protection-bypass=offline-canary&x-vercel-set-bypass-cookie=true"
-run_case 'skip an unrelated deployment before the trusted origin' 0 "$EXPECTED_PROBE_URL" "$BOTH_VERIFIED" '' --bypass --probe
+EXPECTED_PROBE_URL="$LAST_URL?x-vercel-protection-bypass=offline-canary"
+run_case 'skip an unrelated deployment before the trusted origin' 0 "$EXPECTED_PROBE_URL&x-vercel-set-bypass-cookie=true" "$BOTH_VERIFIED" '' --bypass --probe
 
 reset_case older-deployment
 printf '[{"state":"pending","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/101.json"
@@ -396,16 +426,16 @@ eq 'older deployment makes no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.l
 
 reset_case protected-redirect
 BYPASS_SECRET=offline-canary
-EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=$BYPASS_SECRET&x-vercel-set-bypass-cookie=true"
+EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=$BYPASS_SECRET"
 HTTP_CODE=302
 run_case 'protected probe refuses redirection' 1 '' "$FIRST_VERIFIED" 'returned a redirect' --bypass --probe
-eq 'protected curl has redirect following disabled' "$(cat "$FIXTURE_DIR/curl.log")" 'curl -q -s -o /dev/null -w %{http_code} --max-redirs 0 --max-time 30 [redacted]'
+eq 'protected curl has redirect following disabled' "$(cat "$FIXTURE_DIR/curl.log")" 'curl verified URL with no automatic redirects'
 
 reset_case trusted-with-query
 BYPASS_SECRET='offline&canary'
 printf '[{"state":"success","environment_url":"%s/app?lang=en"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/101.json"
-EXPECTED_PROBE_URL="$DEPLOY_URL/app?lang=en&x-vercel-protection-bypass=offline%26canary&x-vercel-set-bypass-cookie=true"
-run_case 'trusted URL preserves path and encodes credential' 0 "$EXPECTED_PROBE_URL" "$FIRST_VERIFIED" '' --bypass --probe
+EXPECTED_PROBE_URL="$DEPLOY_URL/app?lang=en&x-vercel-protection-bypass=offline%26canary"
+run_case 'trusted URL preserves path and encodes credential' 0 "$EXPECTED_PROBE_URL&x-vercel-set-bypass-cookie=true" "$FIRST_VERIFIED" '' --bypass --probe
 
 cat > "$BIN/vercel" <<'STUB'
 #!/usr/bin/env bash

@@ -1,4 +1,4 @@
-# gibson-template-version: sha256:f37952b4eefb2e7f8c11164d56e00c9c014b32ee04cbd7739f4c79b5322ae04a
+# gibson-template-version: sha256:dec33564fd03bbc6fc5e38c84710ee4a3e493b6ee35f15d631af2d9ccd8ffeda
 # The Gibson — security layers 2, 3 (partial), 4, 5, 8 (+ nightly full DAST)
 # Install as .github/workflows/security.yml in the target repo (docs/13, docs/08).
 # Calibrate: fill <angle> placeholders; preview URL resolution needs Vercel GitHub
@@ -169,7 +169,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
-          VERCEL_TRUSTED_PREVIEW_ORIGIN: ${{ vars.VERCEL_TRUSTED_PREVIEW_ORIGIN }}
+          VERCEL_TRUSTED_PREVIEW_ORIGIN: ${{ vars[format('VERCEL_PREVIEW_ORIGIN_{0}', github.event.pull_request.head.sha)] || vars.VERCEL_TRUSTED_PREVIEW_ORIGIN }}
         run: |
           set -e
           echo "::add-mask::${VERCEL_AUTOMATION_BYPASS_SECRET:-__unset__}"
@@ -211,7 +211,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
-          VERCEL_TRUSTED_PREVIEW_ORIGIN: ${{ vars.VERCEL_TRUSTED_PREVIEW_ORIGIN }}
+          VERCEL_TRUSTED_PREVIEW_ORIGIN: ${{ vars[format('VERCEL_PREVIEW_ORIGIN_{0}', github.event.pull_request.head.sha)] || vars.VERCEL_TRUSTED_PREVIEW_ORIGIN }}
         run: |
           set -e
           echo "::add-mask::${VERCEL_AUTOMATION_BYPASS_SECRET:-__unset__}"
