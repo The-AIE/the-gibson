@@ -22,7 +22,7 @@ REAL_SLEEP=$(command -v sleep)
 FIXTURE_SHA=0123456789abcdef0123456789abcdef01234567
 BIN="$ROOT/bin"
 mkdir -p "$BIN"
-for tool in bash date head cat; do
+for tool in bash date head cat awk; do
   ln -s "$(command -v "$tool")" "$BIN/$tool"
 done
 
@@ -319,6 +319,22 @@ for scenario in success checks-failure curl-failure protected invalid no-curl no
   esac
   run_case "AC5 bypass canary $scenario" "$expected_exit" "$expected_url" "$expected_calls" "$expected_error" --bypass --probe
 done
+
+reset_case cli-protected
+echo '[]' > "$FIXTURE_DIR/deployments.json"
+cat > "$BIN/vercel" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$EXPECTED_PROBE_URL"
+STUB
+chmod +x "$BIN/vercel"
+HTTP_CODE=403
+run_case 'protected CLI fallback is probed' 1 '' "$DEPLOY_CALLS" 'Vercel Deployment Protection' --probe
+
+reset_case cli-unverified-bypass
+echo '[]' > "$FIXTURE_DIR/deployments.json"
+BYPASS_SECRET=fixture-only
+run_case 'CLI fallback refuses credentials for an unverified origin' 1 '' "$DEPLOY_CALLS" 'unverified for --bypass' --bypass --probe
+eq 'unverified CLI origin is never probed with credentials' "$(cat "$FIXTURE_DIR/curl.log")" ''
 
 printf 'preview-url.test.sh: %s passed, %s failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

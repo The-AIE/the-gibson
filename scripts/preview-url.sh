@@ -157,6 +157,12 @@ while [[ $(date +%s) -lt $deadline ]]; do
   if [[ -z "${url:-}" ]]; then
     url=$(try_deployments || true)
   fi
+  if [[ -z "$url" ]] && command -v vercel >/dev/null; then
+    url=$(vercel inspect "$SHA" --wait 2>/dev/null | awk '/https:\/\// {print $NF; exit}' || true)
+    if [[ -n "$url" && "$BYPASS" -eq 1 ]]; then
+      die "CLI preview origin is unverified for --bypass"
+    fi
+  fi
   if [[ -n "${url:-}" ]]; then
     url=$(echo "$url" | head -n1)
     if [[ "$BYPASS" -eq 1 ]]; then
@@ -183,14 +189,6 @@ while [[ $(date +%s) -lt $deadline ]]; do
     fi
     echo "$url"
     exit 0
-  fi
-  # vercel CLI fallback once
-  if command -v vercel >/dev/null; then
-    vurl=$(vercel inspect "$SHA" --wait 2>/dev/null | awk '/https:\/\// {print $NF; exit}' || true)
-    if [[ -n "${vurl:-}" ]]; then
-      echo "$vurl"
-      exit 0
-    fi
   fi
   sleep 5
 done
