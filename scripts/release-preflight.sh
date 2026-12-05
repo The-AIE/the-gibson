@@ -596,44 +596,29 @@ else
         else
           {class:"unrecognized", name:(.name // .context // "check"), value:""}
         end
-    ]') || die "could not read $REPO#$PR"
+    ] | map(.name |= (if type == "string" and test("[^[:space:]]") then . else "check" end))') || die "could not read $REPO#$PR"
   PENDING=$(echo "$CHECK_SUMMARY" | jq -r '[.[] | select(.class == "pending")] | length') || die "could not read $REPO#$PR"
-  PRODUCT=$(echo "$CHECK_SUMMARY" | jq -r '[.[] | select(.class == "fail_check") | .name] | join(", ")') || die "could not read $REPO#$PR"
-  STATUS_NAMES=$(echo "$CHECK_SUMMARY" | jq -r '[.[] | select(.class == "fail_status") | .name] | join(", ")') || die "could not read $REPO#$PR"
   INFRA_NAMES=$(echo "$CHECK_SUMMARY" | jq -r '[.[] | select(.class == "infra") | .name] | join(", ")') || die "could not read $REPO#$PR"
   INFRA_N=$(echo "$CHECK_SUMMARY" | jq -r '[.[] | select(.class == "infra")] | length') || die "could not read $REPO#$PR"
-  UNTYPED=$(echo "$CHECK_SUMMARY" | jq -r '[.[] | select(.class == "startup_untyped") | .name] | join(", ")') || die "could not read $REPO#$PR"
-  UNREC_N=$(echo "$CHECK_SUMMARY" | jq -r '[.[] | select(.class == "unrecognized")] | length') || die "could not read $REPO#$PR"
-  BAD_N=$(echo "$CHECK_SUMMARY" | jq -r '[.[] | select(.class == "badstate")] | length') || die "could not read $REPO#$PR"
-
+  BLOCKING_N=$(echo "$CHECK_SUMMARY" | jq -r '[.[] | select(.class != "pass" and .class != "infra")] | length') || die "could not read $REPO#$PR"
   if [[ "$PENDING" -gt 0 ]]; then
     BLOCKERS+=("$PENDING required check(s) still running — wait, do not merge into a pending gate")
   fi
-  if [[ -n "$PRODUCT" ]]; then
-    BLOCKERS+=("product-red required check(s): $PRODUCT — a step actually failed; fix the code")
-  fi
-  if [[ -n "$STATUS_NAMES" ]]; then
-    BLOCKERS+=("blocking required status: $STATUS_NAMES")
-  fi
-  if [[ -n "$UNTYPED" ]]; then
-    # Inferred CheckRun (no __typename) whose conclusion is STARTUP_FAILURE.
-    # Blocking only — never the admin path.
-    BLOCKERS+=("blocking required check(s): $UNTYPED")
-  fi
-  unrec_names=$(echo "$CHECK_SUMMARY" | jq -r '.[] | select(.class == "unrecognized") | .name') || die "could not read $REPO#$PR"
-  while IFS= read -r unrec_name; do
-    [[ -z "$unrec_name" ]] && continue
-    BLOCKERS+=("unrecognized required-check shape: $unrec_name")
-  done <<< "$unrec_names"
-  bad_lines=$(echo "$CHECK_SUMMARY" | jq -r '.[] | select(.class == "badstate") | "unrecognized required-check state: \(.name)=\(.value)"') || die "could not read $REPO#$PR"
-  while IFS= read -r bad_line; do
-    [[ -z "$bad_line" ]] && continue
-    BLOCKERS+=("$bad_line")
-  done <<< "$bad_lines"
-  # Exit 4 only when every failing entry is a typed STARTUP_FAILURE CheckRun.
-  if [[ "$INFRA_N" -gt 0 && -z "$PRODUCT" && -z "$STATUS_NAMES" && -z "$UNTYPED" && "$UNREC_N" -eq 0 && "$BAD_N" -eq 0 && "$PENDING" -eq 0 ]]; then
+  check_blockers=$(echo "$CHECK_SUMMARY" | jq -r '.[] |
+    if .class == "fail_check" then "product-red required check(s): \(.name) — a step actually failed; fix the code"
+    elif .class == "fail_status" then "blocking required status: \(.name)"
+    elif .class == "startup_untyped" then "blocking required check(s): \(.name)"
+    elif .class == "badstate" then "unrecognized required-check state: \(.name)=\(.value)"
+    elif .class == "pending" or .class == "pass" or .class == "infra" then empty
+    else "unrecognized required-check shape: \(.name)"
+    end') || die "could not read $REPO#$PR"
+  while IFS= read -r reason; do
+    [[ -z "$reason" ]] || BLOCKERS+=("$reason")
+  done <<< "$check_blockers"
+  # Eligibility depends on the classified entries, independent of display names.
+  if [[ "$INFRA_N" -gt 0 && "$BLOCKING_N" -eq 0 ]]; then
     ADMIN_REASONS+=("L-033: $INFRA_N required check(s) failed with the GitHub Actions infra signature (startup_failure / no steps / no runner): $INFRA_NAMES. Re-run once; if it repeats identically — especially concurrently on other open PRs — it is infra, not product. Never report it as remote green.")
-  elif [[ -n "$INFRA_NAMES" ]]; then
+  elif [[ "$INFRA_N" -gt 0 ]]; then
     BLOCKERS+=("blocking required check(s): $INFRA_NAMES")
   fi
 fi

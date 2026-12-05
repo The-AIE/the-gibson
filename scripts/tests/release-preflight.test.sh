@@ -1090,6 +1090,20 @@ else
   ok "typeless failed CheckRun is not ADMIN-CANDIDATE"
 fi
 
+for entry in \
+  '{"__typename":"StatusContext","context":"","state":"FAILURE"}'\
+  '{"__typename":"CheckRun","name":"","conclusion":"FAILURE"}'\
+  '{"__typename":"Mystery","name":""}'\
+  '{"name":"","conclusion":"STARTUP_FAILURE"}'; do
+  for infra in '[]' '[{"__typename":"CheckRun","name":"gate","conclusion":"STARTUP_FAILURE"}]'; do
+    f_blank=$(fixture blank_name ".statusCheckRollup = [$entry] + $infra")
+    out=$(GH_FIXTURE="$f_blank" "$PREFLIGHT" 1 --repo acme/app --json); rc=$?
+    check "unnamed entry blocks ($entry, $infra)" "$rc" "1"
+    check "no admin alternative for unnamed blocker" "$(jq '.admin_reasons | length' <<<"$out")" "0"
+    contains "unnamed blocker has a diagnostic" "$(jq -r '.blockers[]' <<<"$out")" "check"
+  done
+done
+
 echo "L-122 · mixed infra and product red never offers an admin path"
 f_mixed=$(fixture mixed_startup_and_security '.statusCheckRollup = [
   {"__typename": "CheckRun", "name": "gate", "conclusion": "STARTUP_FAILURE", "steps": []},
