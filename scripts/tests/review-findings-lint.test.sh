@@ -4,11 +4,13 @@
 # Fixtures cover: well-formed review, blocker missing trigger, missing class,
 # unknown class, unknown kind, rule-candidate without trigger, verdict not last,
 # and the pre-existing kind (#758): accepted with trigger and base evidence,
-# rejected without either. A malformed `requires` list in the vocabulary is a
-# config error (exit 2) whatever the review contains.
-# Two mutation tests work on a copy of the linter: one removes the rule that a
-# blocking kind needs a trigger, one removes the `requires` rule. Each requires
-# its fixture to stop failing.
+# rejected without either, and accepted when the field lines are nested bullets.
+# A malformed vocabulary (a bad `requires` list, a blocking kind that does not
+# require `trigger`, missing `kinds`/`classes`, an unknown `defaultKind`) is a
+# config error (exit 2) whatever the review contains, and makes an imported
+# lint() throw. Prototype keys (`constructor`) are not kinds or classes.
+# One mutation test works on a copy of the linter with the `requires` rule
+# removed: the no-trigger and no-base fixtures must both stop failing.
 set -uo pipefail
 
 export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-gibson-sensor}"
@@ -243,13 +245,83 @@ pre=$(node -e 'const k=JSON.parse(require("fs").readFileSync(process.argv[1],"ut
 [[ "$pre" == '[false,["trigger","base"]]' ]] && ok "shipped pre-existing kind is non-blocking and requires trigger and base" \
   || bad "shipped pre-existing kind: $pre"
 
-# A kind that is blocking and also lists trigger in requires reports a missing
-# trigger once, not twice.
-vocab_with "$ROOT/blocker-requires-trigger.json" 'v.kinds.blocker.requires=["trigger"]'
-out=$(node "$SENSOR" --classes "$ROOT/blocker-requires-trigger.json" --file "$ROOT/no-trigger.md" 2>&1); rc=$?
+# The blocking-needs-a-trigger rule is stated once, through `requires`. A
+# vocabulary that drops it from a blocking kind is a config error, and the
+# shipped blocker reports a missing trigger exactly once.
+blk=$(node -e 'const k=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).kinds.blocker;console.log(JSON.stringify([k.blocking,k.requires]))' "$CLASSES" 2>&1)
+[[ "$blk" == '[true,["trigger"]]' ]] && ok "shipped blocker kind is blocking and requires trigger" \
+  || bad "shipped blocker kind: $blk"
+vocab_with "$ROOT/blocker-no-requires.json" 'delete v.kinds.blocker.requires'
+expect_vocab_error "blocking kind that does not require trigger exits 2" "$ROOT/blocker-no-requires.json" "$ROOT/none.md" "blocking kind 'blocker' does not require 'trigger'"
+out=$(node "$SENSOR" --file "$ROOT/no-trigger.md" 2>&1); rc=$?
 n=$(grep -c "without trigger" <<<"$out")
-[[ "$rc" -eq 1 && "$n" -eq 1 ]] && ok "blocking kind that also requires trigger reports the missing trigger once" \
-  || bad "duplicate trigger report (rc=$rc, count=$n): $out"
+[[ "$rc" -eq 1 && "$n" -eq 1 ]] && ok "blocker reports the missing trigger once" \
+  || bad "trigger report count (rc=$rc, count=$n): $out"
+
+# Every other vocabulary error is a config error too: exit 2, never a stack
+# trace with exit 1.
+vocab_with "$ROOT/no-kinds.json" 'delete v.kinds'
+vocab_with "$ROOT/no-classes.json" 'delete v.classes'
+vocab_with "$ROOT/no-default-kind.json" 'delete v.defaultKind'
+vocab_with "$ROOT/unknown-default-kind.json" 'v.defaultKind="constructor"'
+expect_vocab_error "vocabulary without kinds exits 2" "$ROOT/no-kinds.json" "$ROOT/good.md" "the vocabulary has no kinds object"
+expect_vocab_error "vocabulary without classes exits 2" "$ROOT/no-classes.json" "$ROOT/good.md" "the vocabulary has no classes object"
+expect_vocab_error "vocabulary without defaultKind exits 2" "$ROOT/no-default-kind.json" "$ROOT/no-trigger-default-kind.md" "defaultKind is not a known kind"
+expect_vocab_error "defaultKind naming a prototype key exits 2" "$ROOT/unknown-default-kind.json" "$ROOT/none.md" "defaultKind is not a known kind"
+
+# Prototype keys are not vocabulary entries.
+cat > "$ROOT/proto-kind.md" <<'EOF'
+### Findings
+- `a.ts:10` — this could break
+  kind: constructor
+  class: logic
+
+VERDICT: REQUEST_CHANGES
+EOF
+cat > "$ROOT/proto-class.md" <<'EOF'
+### Findings
+- `a.ts:10` — drops the exit status of the child
+  kind: blocker
+  class: constructor
+  trigger: child exits 1 => the script still reports success
+
+VERDICT: REQUEST_CHANGES
+EOF
+expect "kind naming a prototype key is unknown" "$ROOT/proto-kind.md" 1 "unknown kind 'constructor'"
+expect "class naming a prototype key is unknown" "$ROOT/proto-class.md" 1 "unknown class 'constructor'"
+
+# Field lines written as nested bullets are recognised.
+cat > "$ROOT/pre-existing-nested.md" <<'EOF'
+### Findings
+- `a.ts:10` — bare catch swallows the error; present before this diff
+  - kind: pre-existing
+  - class: ignored-error-return
+  * trigger: fetch rejects => the error is swallowed and the caller sees success
+  - base: a.ts:10 at the base commit has the same bare catch; no changed line reaches it
+
+VERDICT: APPROVE
+EOF
+expect "pre-existing with nested-bullet field lines passes" "$ROOT/pre-existing-nested.md" 0 "clean"
+
+# An imported lint() fails closed on a bad vocabulary instead of dropping the
+# requirement.
+cat > "$ROOT/import-lint.mjs" <<'EOF'
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const [sensor, vocabPath, bodyPath] = process.argv.slice(2);
+const { lint } = await import(pathToFileURL(sensor).href);
+try {
+  lint(readFileSync(bodyPath, "utf8"), JSON.parse(readFileSync(vocabPath, "utf8")));
+  console.log("returned");
+} catch (e) {
+  console.log("threw: " + e.message);
+}
+EOF
+for bad_vocab in requires-not-array requires-unknown-field blocker-no-requires; do
+  out=$(node "$ROOT/import-lint.mjs" "$SENSOR" "$ROOT/$bad_vocab.json" "$ROOT/pre-existing-no-base.md" 2>&1)
+  [[ "$out" == "threw: invalid review-finding vocabulary:"* ]] && ok "imported lint() throws on $bad_vocab vocabulary" \
+    || bad "imported lint() with $bad_vocab: $out"
+done
 
 # The shipped vocabulary carries every seeded class (#401 contract).
 seeded_missing=""
@@ -258,30 +330,23 @@ for c in ignored-error-return unclosed-resource style speculative-no-trigger log
 done
 [[ -z "$seeded_missing" ]] && ok "vocabulary seeds all required classes" || bad "vocabulary missing:$seeded_missing"
 
-# Mutation: with the trigger check removed, the blocker-without-trigger fixture
-# must stop failing. If it still fails, the sensor above proves nothing.
+# Mutation: with the `requires` rule removed, the blocker fixture with no
+# trigger and the pre-existing fixture with no base evidence must both stop
+# failing. If either still fails, the sensors above prove nothing.
 MUT="$ROOT/mutant"
 mkdir -p "$MUT/scripts/lib" "$MUT/config"
 cp "$CLASSES" "$MUT/config/"
 cp "$SCRIPT_DIR/../lib/args.mjs" "$MUT/scripts/lib/"
-sed 's/def?.blocking ? \["trigger"\] : \[\]/[]/' "$SENSOR" > "$MUT/scripts/review-findings-lint.mjs"
-if cmp -s "$SENSOR" "$MUT/scripts/review-findings-lint.mjs"; then
-  bad "mutation did not apply (trigger check line changed?)"
-else
-  out=$(SENSOR_UNDER_TEST="$MUT/scripts/review-findings-lint.mjs" node "$MUT/scripts/review-findings-lint.mjs" --file "$ROOT/no-trigger.md" 2>&1); rc=$?
-  [[ "$rc" -eq 0 && "$out" == *"clean"* ]] && ok "mutation (trigger check removed) is caught by the no-trigger fixture" \
-    || bad "mutant did not report clean (rc=$rc): $out"
-fi
-
-# Mutation: with the `requires` rule removed, the pre-existing fixture with no
-# base evidence must stop failing.
-sed 's/Array.isArray(def?.requires) ? def.requires : \[\]/[]/' "$SENSOR" > "$MUT/scripts/review-findings-lint.mjs"
+sed 's/const required = def?.requires ?? \[\];/const required = [];/' "$SENSOR" > "$MUT/scripts/review-findings-lint.mjs"
 if cmp -s "$SENSOR" "$MUT/scripts/review-findings-lint.mjs"; then
   bad "requires mutation did not apply (requires loop line changed?)"
 else
+  out=$(node "$MUT/scripts/review-findings-lint.mjs" --file "$ROOT/no-trigger.md" 2>&1); rc=$?
+  [[ "$rc" -eq 0 && "$out" == *"clean"* ]] && ok "mutation (requires rule removed) is caught by the no-trigger fixture" \
+    || bad "requires mutant did not report clean on no-trigger (rc=$rc): $out"
   out=$(node "$MUT/scripts/review-findings-lint.mjs" --file "$ROOT/pre-existing-no-base.md" 2>&1); rc=$?
   [[ "$rc" -eq 0 && "$out" == *"clean"* ]] && ok "mutation (requires rule removed) is caught by the no-base fixture" \
-    || bad "requires mutant did not report clean (rc=$rc): $out"
+    || bad "requires mutant did not report clean on no-base (rc=$rc): $out"
 fi
 
 echo

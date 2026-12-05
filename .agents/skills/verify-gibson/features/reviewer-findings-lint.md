@@ -1,13 +1,13 @@
 # Reviewer findings lint
 
-`scripts/review-findings-lint.mjs` checks a review body: every finding has `kind:` and `class:`, a blocking finding names a `trigger:`, a finding carries every field its kind lists in `requires` (a `pre-existing` finding needs `trigger:` and `base:`), and `VERDICT:` is the last line. Report-only.
+`scripts/review-findings-lint.mjs` checks a review body: every finding has `kind:` and `class:`, a finding carries every field its kind lists in `requires` (a blocking kind must list `trigger:`; a `pre-existing` finding needs `trigger:` and `base:`), and `VERDICT:` is the last line. Report-only.
 
 ## Sub-features
 
 - `lint-clean` exits 0 and prints `clean` for a well-formed review.
 - `lint-no-trigger` exits 1 and reports a blocking finding without a trigger.
 - `lint-pre-existing` exits 0 for a `pre-existing` finding with `trigger:` and `base:` lines, and exits 1 with `pre-existing finding without base evidence` when the `base:` line is missing.
-- `lint-bad-vocab` exits 2 when a kind's `requires` in the vocabulary file is not a list or names an unknown field, whatever the review contains.
+- `lint-bad-vocab` exits 2 when the vocabulary file is malformed (a kind's `requires` is not a list or names an unknown field, a blocking kind does not require `trigger`, `kinds` or `classes` is missing, `defaultKind` is not a known kind), whatever the review contains.
 - `lint-unknown-flag` exits 2 with `unknown flag:` on stderr.
 
 ## How to get to it (user POV)
@@ -29,5 +29,6 @@ Preconditions: doctor is ok. Plant the files below under `$TMPDIR`.
 ## Gotchas
 
 - A finding with no `kind:` line is reported and treated as blocking for the trigger check.
-- The vocabularies live in `config/review-finding-classes.v1.json`; an unknown class fails the lint.
+- The vocabularies live in `config/review-finding-classes.v1.json`; an unknown class fails the lint. Only the file's own keys count: `kind: constructor` is an unknown kind.
+- Field lines may be plain continuation lines or nested bullets (`  - base: ...`).
 - The linter checks that a `pre-existing` finding carries `trigger:` and `base:` lines. It does not check that the diff leaves the defect unreached; that is the reviewer's judgment.
