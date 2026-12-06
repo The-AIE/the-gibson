@@ -10,6 +10,11 @@ and any migration note. Sync PRs (docs/18) quote the relevant entries verbatim.
 
 ## Unreleased
 
+### review-evidence: register the `claude` and `codex` GitHub author logins
+`config/review-evidence.v1.json` now lists the GitHub user logins `claude` and `codex` with vendors `claude` and `codex` and role `author` only (the same author-only, no-app shape as the #779 `dependabot[bot]` and #459 `dmessing` entries; Mark authorized, 2026-12-06). These are the CLI/API author logins that appear on commits in Gibson #762 and #769, not the lane-bot or `chatgpt-codex-connector[bot]` App identities. Before, any head that included those logins failed closed as `identity-unresolved` before a reviewer could be considered.
+
+A GitHub-signed (`verified`) commit under either login now resolves to that vendor. An unverified commit under those logins still needs an owner attestation at the exact head (`author-vendor:`), the same rule as any other listed non-lane-bot, non-human, non-owner login — that is the #769 Codex-commit shape. Vendor `claude`/`codex` (not `human`) keeps same-vendor exclusion, so a Claude or Codex reviewer cannot clear a head that includes that vendor. The entries grant no reviewer role, no `appSlug`/`appId` and no attestation vendor. Look-alike logins stay unresolved. A trailerless owner commit on the same head still needs the independent reviewer. Forks that take this update gain the same behaviour; remove the entries to keep those logins unresolved.
+
 ### ci/ templates: checkout v7.0.1 and setup-node v7.2.0 (#768)
 
 - **What changed:** The five shipped `ci/` workflow templates now pin `actions/checkout` v7.0.1 (`3d3c42e5…`) and `actions/setup-node` v7.2.0 (`8fccf151…`), matching the SHA-plus-version-comment style already used in this repository. Checkouts that do not need persisted git credentials set `persist-credentials: false`. `ci/schema-guard.yml` still fetches missing base/head SHAs on private repos, but does so with a one-shot auth header (same pattern as `ci/gibson-gate.yml`) rather than leaving `GITHUB_TOKEN` in `.git/config`. Template headers, `ci/README.md` and `docs/13-adoption.md` state the runner floor: GitHub Actions runner **>= v2.329.0**.

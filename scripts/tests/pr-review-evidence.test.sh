@@ -890,6 +890,31 @@ for lookalike in 'dependabot-preview[bot]' 'dependabot[bot]x' 'dependabot'; do
   d=$(fx_new "dep6-$lookalike"); fx_commits "$d" "$lookalike|web-flow|true"; fx_files "$d" docs/guide.md; fx_reviews "$d" "$DEVIN_OK"
   expect "(dep6) look-alike author $lookalike stays unresolved" "$d" identity-unresolved failure 1
 done
+# GitHub user logins `claude` and `codex` (author only). Not the lane bots or chatgpt-codex-connector[bot].
+CLAUDE_USER=claude
+CODEX_USER=codex
+d=$(fx_new cu1); fx_commits "$d" "$CLAUDE_USER|$CLAUDE_USER|true"; fx_files "$d" scripts/review-findings-lint.mjs; fx_reviews "$d" "$DEVIN_OK"
+expect "(cu1) GitHub-signed claude login + cross-vendor APPROVE => pass" "$d" pass success 0; expect_av "(cu1)" '["claude"]'
+d=$(fx_new cu2); fx_commits "$d" "$CLAUDE_USER|$CLAUDE_USER|true"; fx_files "$d" scripts/review-findings-lint.mjs
+expect "(cu2) a listed claude author is not itself a review: still pending" "$d" no-receipt-at-head pending 0
+d=$(fx_new cu3); fx_commits "$d" "$CLAUDE_USER|$CLAUDE_USER|true"; fx_files "$d" scripts/review-findings-lint.mjs; fx_reviews "$d" "$CLAUDE_USER|User|APPROVED|$HEAD|1|2026-12-06T10:00:00Z"
+expect "(cu3) claude has no reviewer role: its own APPROVE is not evidence" "$d" no-receipt-at-head pending 0
+d=$(fx_new cu4); fx_commits "$d" "$CLAUDE_USER|$CLAUDE_USER|true" "$OWNER|$OWNER|false"; set_msg "$d" 1 "$TRAILER_GROK"; fx_files "$d" scripts/review-findings-lint.mjs; fx_reviews "$d" "$DEVIN_OK"
+expect "(cu4) verified claude + grok-trailer owner commit (#762 shape) + cross-vendor APPROVE => pass" "$d" pass success 0; expect_av "(cu4)" '["claude","grok"]'
+d=$(fx_new cxu1); fx_commits "$d" "$CODEX_USER|$CODEX_USER|false"; fx_files "$d" scripts/preview-url.sh; fx_reviews "$d" "$DEVIN_OK"
+expect "(cxu1) unverified codex login without attestation stays unresolved" "$d" identity-unresolved failure 1; expect_detail "(cxu1)" "codex:unverified-unattested"
+d=$(fx_new cxu2); fx_commits "$d" "$CODEX_USER|$CODEX_USER|false"; fx_files "$d" scripts/preview-url.sh; fx_reviews "$d" "$DEVIN_OK"; fx_comments "$d" "$OWNER|MEMBER|-|0|5|2026-12-06T09:00:00Z|$(attest "$HEAD" codex)"
+expect "(cxu2) unverified codex login + owner attestation + cross-vendor APPROVE => pass" "$d" pass success 0; expect_av "(cxu2)" '["codex"]'
+d=$(fx_new cxu4); fx_commits "$d" "$CLAUDE_USER|$CLAUDE_USER|true" "$CODEX_USER|$CODEX_USER|false" "$OWNER|$OWNER|false"; set_msg "$d" 2 "$TRAILER_GROK"; fx_files "$d" scripts/preview-url.sh; fx_reviews "$d" "$DEVIN_OK"; fx_comments "$d" "$OWNER|MEMBER|-|0|5|2026-12-06T09:00:00Z|$(attest "$HEAD" 'claude,codex')"
+expect "(cxu4) #769 shape (verified claude, unverified codex, grok trailer) + attestation + cross-vendor APPROVE => pass" "$d" pass success 0; expect_av "(cxu4)" '["claude","codex","grok"]'
+d=$(fx_new cxu5); fx_commits "$d" "$CLAUDE_USER|$CLAUDE_USER|true" "$CODEX_USER|$CODEX_USER|false" "$OWNER|$OWNER|false"; set_msg "$d" 2 "$TRAILER_GROK"; fx_files "$d" scripts/preview-url.sh; fx_reviews "$d" "$DEVIN_OK"
+expect "(cxu5) #769 shape without attestation stays unresolved" "$d" identity-unresolved failure 1; expect_detail "(cxu5)" "codex:unverified-unattested"
+d=$(fx_new cxu6); fx_commits "$d" "$CODEX_USER|$CODEX_USER|true"; fx_files "$d" scripts/preview-url.sh; fx_reviews "$d" "$CODEX_USER|User|APPROVED|$HEAD|1|2026-12-06T10:00:00Z"
+expect "(cxu6) codex has no reviewer role: its own APPROVE is not evidence" "$d" no-receipt-at-head pending 0
+for lookalike in 'claude[bot]' 'claude-bot' 'xclaude' 'codex[bot]' 'openai-codex'; do
+  d=$(fx_new "cxu7-$lookalike"); fx_commits "$d" "$lookalike|$lookalike|true"; fx_files "$d" docs/guide.md; fx_reviews "$d" "$DEVIN_OK"
+  expect "(cxu7) look-alike author $lookalike stays unresolved" "$d" identity-unresolved failure 1
+done
 d=$(fx_new og12); fx_commits "$d" "$GROK"; fx_files "$d" docs/guide.md
 for spec in 'i.roles=["author","reviewer"]' 'i.appId=null' 'i.appSlug=null' 'c.attestationVendors.push("independent")'; do
   node -e 'const c=require(process.argv[1]); const i=c.identities.find(x=>x.vendor==="independent"); eval(process.argv[2]); process.stdout.write(JSON.stringify(c))' "$CFG" "$spec" > "$ROOT/indep.json"
@@ -901,6 +926,9 @@ expect "(og13) the owner cannot countersign as the independent vendor" "$d" no-r
 echo "# #470 / D-019 — Codex is a reviewer under its own App identity (chatgpt-codex-connector[bot]), never under the Mini author App"
 CODEX_PASS="$CODEX|NONE|$CODEX_APP|$CODEX_APPID|21|2026-10-23T10:30:00Z|$(receipt "$HEAD" pass)"
 CODEX_FAIL="$CODEX|NONE|$CODEX_APP|$CODEX_APPID|21|2026-10-23T10:30:00Z|$(receipt "$HEAD" fail)"
+# Unverified GitHub user `codex` (author only) + attestation: the Codex reviewer App is same-vendor.
+d=$(fx_new cxu3); fx_commits "$d" "codex|codex|false"; fx_files "$d" scripts/preview-url.sh; fx_comments "$d" "$OWNER|MEMBER|-|0|5|2026-12-06T09:00:00Z|$(attest "$HEAD" codex)" "$CODEX_PASS"
+expect "(cxu3) unverified codex login + attestation + Codex App pass is same-vendor" "$d" same-vendor-reviewer failure 1; expect_detail "(cxu3)" "chatgpt-codex-connector[bot](codex)"
 TRAILER_CLAUDE=$'fix: thing\n\nAgent-Vendor: claude\nSigned-off-by: Mark Hinkle <maintainer@example.com>'
 TRAILER_CODEX=$'fix: thing\n\nAgent-Vendor: codex\nSigned-off-by: Mark Hinkle <maintainer@example.com>'
 # Shipped config shape: exactly one codex reviewer identity, reviewer-only, bound to the App by slug AND id, and not an author identity.
