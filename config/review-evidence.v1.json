@@ -92,6 +92,24 @@
       ]
     },
     {
+      "login": "claude",
+      "appSlug": null,
+      "appId": null,
+      "vendor": "claude",
+      "roles": [
+        "author"
+      ]
+    },
+    {
+      "login": "codex",
+      "appSlug": null,
+      "appId": null,
+      "vendor": "codex",
+      "roles": [
+        "author"
+      ]
+    },
+    {
       "login": "dependabot[bot]",
       "appSlug": null,
       "appId": null,
