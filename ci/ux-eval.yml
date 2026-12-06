@@ -1,4 +1,4 @@
-# gibson-template-version: sha256:a52466339d4a9ba6b5e484dffb9b2c1eaf20f805e382eecf307afdf9ddfcb7ff
+# gibson-template-version: sha256:9a5004d5ee70ce8391e0fc0b5d5fd09d5982d8d6eaf2148b734b9e84a808cc4b
 # Runner floor: GitHub Actions runner >= v2.329.0 (actions/checkout v7
 
 # uses Node 24; v6+ writes credentials to a runner temp file). GitHub-hosted
@@ -45,6 +45,7 @@ jobs:
       contents: read
       pull-requests: write  # gh pr comment for evaluator handoff
       deployments: read     # preview URL resolution
+      actions: read         # re-read VERCEL_PREVIEW_ORIGIN_<PR>_<SHA> during the wait
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

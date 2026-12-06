@@ -32,7 +32,19 @@ set -uo pipefail
 printf '%s\n' "$$" >> "$STUB_PIDS"
 printf '%s\n' "$*" >> "$GH_LOG"
 case "$1 $2" in
-  'pr view') printf '%s\n' "$FIXTURE_SHA" ;;
+  'pr view')
+    count=0
+    if [[ -f "$FIXTURE_DIR/pr-view.count" ]]; then
+      count=$(cat "$FIXTURE_DIR/pr-view.count")
+    fi
+    count=$((count + 1))
+    printf '%s\n' "$count" > "$FIXTURE_DIR/pr-view.count"
+    if [[ "$count" -ge 2 && -n "${SECOND_HEAD_SHA:-}" ]]; then
+      printf '%s\n' "$SECOND_HEAD_SHA"
+    else
+      printf '%s\n' "$FIXTURE_SHA"
+    fi
+    ;;
   'pr checks')
     if [[ "${7:-}" != name,state,link,description ]]; then
       echo 'Unknown JSON field requested from gh pr checks' >&2
@@ -54,7 +66,16 @@ case "$1 $2" in
     [[ "${3:-}" == --jq ]] || exit 92
     exec "$REAL_JQ" -r "$4" "$FIXTURE_DIR/$deployment_id.json"
     ;;
-  *) echo 'Unexpected gh call' >&2; exit 93 ;;
+  api\ repos/fixture/repo/actions/variables/*)
+    [[ "${3:-}" == --jq && "$4" == .value ]] || exit 92
+    var_name=${2##*/}
+    if [[ -f "$FIXTURE_DIR/variables/$var_name" ]]; then
+      exec "$REAL_JQ" -r "$4" "$FIXTURE_DIR/variables/$var_name"
+    fi
+    echo 'variable not found' >&2
+    exit 1
+    ;;
+  *) echo "Unexpected gh call: $*" >&2; exit 93 ;;
 esac
 STUB
 
@@ -83,17 +104,18 @@ echo attempted >> "$FIXTURE_DIR/curl-attempts.log"
 [[ "$#" == 12 && "$1 $2 $3 $4 $5" == "-q -s -o /dev/null -w" && "$6" == '%{http_code}\n%{redirect_url}' ]] || exit 94
 [[ "$7 $8 $9" == "--max-redirs 0 --max-time" && "${10}" =~ ^[0-9]+$ && "${10}" -ge 1 && "${10}" -le 30 ]] || exit 94
 [[ "${11}" == --globoff ]] || exit 94
+request="${12}"
 code="$HTTP_CODE"
-dest="${REDIRECT_TO:-}"
-if [[ -n "$dest" && "${12}" == "$dest" ]]; then
+location="${REDIRECT_LOCATION:-${REDIRECT_TO:-}}"
+if [[ -n "${REDIRECT_TO:-}" && "$request" == "$REDIRECT_TO" ]]; then
   code="$REDIRECT_CODE"
-  dest=""
-else
-  [[ "${12}" == "$EXPECTED_PROBE_URL" ]] || exit 94
+  location=""
+elif [[ "$request" != "$EXPECTED_PROBE_URL" ]]; then
+  exit 94
 fi
 echo 'curl verified URL with no automatic redirects' >> "$FIXTURE_DIR/curl.log"
 if [[ "$CURL_EXIT" != 0 ]]; then printf '%s\n' "$EXPECTED_PROBE_URL" >&2; fi
-printf '%s\n%s' "$code" "$dest"
+printf '%s\n%s' "$code" "$location"
 exit "$CURL_EXIT"
 STUB
 
@@ -107,7 +129,7 @@ chmod +x "$BIN/gh" "$BIN/node" "$BIN/sleep" "$ROOT/curl-stub"
 DEPLOY_URL=https://first-preview.vercel.app
 CHECK_URL=https://check-preview.vercel.app
 LAST_URL=https://last-preview.vercel.app
-STATUS_QUERY='.[0] | select(.state == "success") | (.environment_url | select(type == "string" and length > 0)) // .target_url // empty'
+STATUS_QUERY='.[0] | [(.state // ""), (if (.creator.login == "vercel[bot]" and .creator.type == "Bot") then "true" else "false" end), ((.environment_url | select(type == "string" and length > 0)) // .target_url // ""), (.environment // "")] | join("\u001f")'
 CHECK_CALLS=$'pr view 376 -R fixture/repo --json headRefOid -q .headRefOid\npr checks 376 -R fixture/repo --json name,state,link,description'
 DEPLOY_CALLS="$CHECK_CALLS"$'\nrepo view -R fixture/repo --json nameWithOwner -q .nameWithOwner'
 DEPLOY_CALLS="$DEPLOY_CALLS"$'\n'"api repos/fixture/repo/deployments?sha=$FIXTURE_SHA&per_page=10"
@@ -116,7 +138,7 @@ FIRST_CALLS="$DEPLOY_CALLS"$'\n'"api repos/fixture/repo/deployments/101/statuses
 # Active verification reads deployments directly, without the checks fast path.
 WITHOUT_CHECKS_EMPTY=$(printf '%s\n' "$DEPLOY_CALLS" | sed '/^pr checks /d')
 
-VERIFIED_QUERY='.[0] | [.state, (.creator.login == "vercel[bot]" and .creator.type == "Bot"), ((.environment_url | select(type == "string" and length > 0)) // .target_url // "")] | @tsv'
+VERIFIED_QUERY="$STATUS_QUERY"
 FIRST_VERIFIED="$WITHOUT_CHECKS_EMPTY"$'\n'"api repos/fixture/repo/deployments/101/statuses --jq $VERIFIED_QUERY"
 BOTH_VERIFIED="$FIRST_VERIFIED"$'\n'"api repos/fixture/repo/deployments/102/statuses --jq $VERIFIED_QUERY"
 
@@ -135,8 +157,9 @@ reset_case() {
   printf '[{"state":"success","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/101.json"
   printf '[{"state":"success","environment_url":"%s"}]\n' "$LAST_URL" > "$FIXTURE_DIR/102.json"
   export CHECKS_EXIT=0 ID_TERMINATOR=none CURL_EXIT=0 HTTP_CODE=200
-  export REDIRECT_TO="" REDIRECT_CODE=200
+  export REDIRECT_TO="" REDIRECT_LOCATION="" REDIRECT_CODE=200
   export EXPECTED_PROBE_URL="$DEPLOY_URL"
+  unset CI HANG_INSPECT SECOND_HEAD_SHA
   BYPASS_SECRET=""
   export GIBSON_EXPECTED_PREVIEW_SHA="$FIXTURE_SHA"
   export VERCEL_TRUSTED_PREVIEW_ORIGIN="$DEPLOY_URL"
@@ -163,7 +186,21 @@ run_case() {
   else
     bad "$name: chosen URL / empty failure stdout"
   fi
-  eq "$name: exact gh calls" "$(cat "$GH_LOG")" "$expected_calls"
+  raw_calls=$(cat "$GH_LOG")
+  recheck_line='pr view 376 -R fixture/repo --json headRefOid -q .headRefOid'
+  compared="$raw_calls"
+  # A chosen URL is re-checked against the trusted head before it is probed
+  # or printed. Call lists name the lookup; this one extra view is that check.
+  if [[ "$compared" == "$expected_calls"$'\n'"$recheck_line" ]]; then
+    compared="$expected_calls"
+  fi
+  eq "$name: exact gh calls" "$compared" "$expected_calls"
+  if [[ "$expected_exit" == 0 && -n "${GIBSON_EXPECTED_PREVIEW_SHA:-}" ]]; then
+    case "$raw_calls" in
+      *"$recheck_line") ok "$name: rechecked head before printing" ;;
+      *) bad "$name: rechecked head before printing" ;;
+    esac
+  fi
   if [[ -n "$expected_error" ]]; then
     if grep -Fq -- "$expected_error" "$FIXTURE_DIR/stderr"; then ok "$name: error"; else bad "$name: error"; fi
   elif [[ ! -s "$FIXTURE_DIR/stderr" ]]; then
@@ -259,7 +296,7 @@ done
 reset_case checks-failure
 CHECKS_EXIT=1
 printf '[{"name":"Preview","state":"SUCCESS","link":"%s"}]\n' "$CHECK_URL" > "$FIXTURE_DIR/checks.json"
-run_case 'AC2 nonzero checks discards valid output' 0 "$DEPLOY_URL" "$FIRST_CALLS" ''
+run_case 'AC2 nonzero checks still uses a successful preview link' 0 "$CHECK_URL" "$CHECK_CALLS" ''
 
 reset_case checks-invalid
 echo '{not JSON' > "$FIXTURE_DIR/checks.json"
@@ -417,17 +454,25 @@ run_case 'provider default excludes other hosts' 1 '' "$BOTH_VERIFIED" 'no previ
 eq 'unconfigured host receives no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
 
 reset_case unidentified-deployment
-echo '[{"state":"pending","environment_url":"","target_url":""}]' > "$FIXTURE_DIR/101.json"
+printf '%s\n' '[{"state":"pending","environment":"Preview","environment_url":"","target_url":""}]' > "$FIXTURE_DIR/101.json"
+printf '[{"state":"success","environment":"Preview","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/102.json"
 BYPASS_SECRET=offline-canary
-run_case 'unidentified newer deployment blocks protected fallback' 1 '' "$FIRST_VERIFIED" 'no preview URL' --bypass
+run_case 'unidentified newer deployment in the trusted environment blocks fallback' 1 '' "$BOTH_VERIFIED" 'no preview URL' --bypass
 eq 'unidentified replacement receives no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
 
 reset_case pending-dashboard
-echo '[{"state":"pending","target_url":"https://dashboard.example.test/project"}]' > "$FIXTURE_DIR/101.json"
-printf '[{"state":"success","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/102.json"
+printf '%s\n' '[{"state":"pending","environment":"Preview","target_url":"https://dashboard.example.test/project"}]' > "$FIXTURE_DIR/101.json"
+printf '[{"state":"success","environment":"Preview","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/102.json"
 BYPASS_SECRET=offline-canary
-run_case 'dashboard-only pending deployment blocks older success' 1 '' "$FIRST_VERIFIED" 'no preview URL' --bypass --probe
+run_case 'dashboard-only pending deployment blocks older success in the same environment' 1 '' "$BOTH_VERIFIED" 'no preview URL' --bypass --probe
 eq 'dashboard-only replacement makes no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
+
+reset_case sibling-failure
+printf '%s\n' '[{"state":"failure","environment":"Other","environment_url":"https://other-preview.vercel.app"}]' > "$FIXTURE_DIR/101.json"
+printf '[{"state":"success","environment":"Preview","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/102.json"
+BYPASS_SECRET=offline-canary
+EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=offline-canary"
+run_case 'failed sibling deployment does not block the trusted origin' 0 "$EXPECTED_PROBE_URL&x-vercel-set-bypass-cookie=true" "$BOTH_VERIFIED" '' --bypass --probe
 
 reset_case multiple-projects
 printf '[{"state":"success","environment_url":"","target_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/101.json"
@@ -447,9 +492,27 @@ eq 'older deployment makes no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.l
 reset_case protected-redirect
 BYPASS_SECRET=offline-canary
 EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=$BYPASS_SECRET"
+HTTP_CODE=307
+REDIRECT_LOCATION="$DEPLOY_URL/en"
+REDIRECT_TO="$DEPLOY_URL/en?x-vercel-protection-bypass=$BYPASS_SECRET"
+run_case 'protected probe follows a same-origin redirect and keeps the bypass parameter' 0 "$REDIRECT_TO&x-vercel-set-bypass-cookie=true" "$FIRST_VERIFIED" '' --bypass --probe
+eq 'protected curl does not follow redirects itself' "$(cat "$FIXTURE_DIR/curl.log")" $'curl verified URL with no automatic redirects\ncurl verified URL with no automatic redirects'
+
+reset_case protected-relative-redirect
+BYPASS_SECRET=offline-canary
+EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=$BYPASS_SECRET"
+HTTP_CODE=308
+REDIRECT_LOCATION='/en'
+REDIRECT_TO="$DEPLOY_URL/en?x-vercel-protection-bypass=$BYPASS_SECRET"
+run_case 'protected probe resolves a relative redirect on the trusted origin' 0 "$REDIRECT_TO&x-vercel-set-bypass-cookie=true" "$FIRST_VERIFIED" '' --bypass --probe
+
+reset_case protected-cross-origin
+BYPASS_SECRET=offline-canary
+EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=$BYPASS_SECRET"
 HTTP_CODE=302
-run_case 'protected probe refuses redirection' 1 '' "$FIRST_VERIFIED" 'returned a redirect' --bypass --probe
-eq 'protected curl has redirect following disabled' "$(cat "$FIXTURE_DIR/curl.log")" 'curl verified URL with no automatic redirects'
+REDIRECT_LOCATION="$LAST_URL/away"
+run_case 'protected redirect cannot leave the verified origin' 1 '' "$FIRST_VERIFIED" 'outside its verified origin' --bypass --probe
+eq 'no protected cross-origin follow-up' "$(wc -l < "$FIXTURE_DIR/curl-attempts.log" | tr -d ' ')" '1'
 
 reset_case trusted-with-query
 BYPASS_SECRET='offline&canary'
@@ -460,6 +523,9 @@ run_case 'trusted URL preserves path and encodes credential' 0 "$EXPECTED_PROBE_
 cat > "$BIN/vercel" <<'STUB'
 #!/usr/bin/env bash
 echo inspected >> "$FIXTURE_DIR/cli.log"
+if [[ "${HANG_INSPECT:-0}" == 1 ]]; then
+  exec sleep 30
+fi
 printf '%s\n' "$EXPECTED_PROBE_URL"
 exit "${CLI_EXIT:-0}"
 STUB
@@ -484,6 +550,56 @@ for mode in probe bypass; do
   eq "--$mode skips unverified CLI output" "$(cat "$FIXTURE_DIR/cli.log")" ''
   eq "--$mode makes no unverified request" "$(cat "$FIXTURE_DIR/curl.log")" ''
 done
+
+reset_case inspect-hang
+export HANG_INSPECT=1
+echo '[]' > "$FIXTURE_DIR/deployments.json"
+CASE_TIMEOUT=2
+hang_started=$SECONDS
+run_case 'inspect cannot outlive the lookup deadline' 1 '' "$DEPLOY_CALLS" 'no preview URL'
+if [[ $((SECONDS - hang_started)) -lt 10 ]]; then
+  ok 'inspect hang is bounded by the lookup deadline'
+else
+  bad 'inspect hang is bounded by the lookup deadline'
+fi
+
+reset_case head-moved-during-wait
+export SECOND_HEAD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+BYPASS_SECRET=offline-canary
+head_calls="$FIRST_VERIFIED"$'\n''pr view 376 -R fixture/repo --json headRefOid -q .headRefOid'
+run_case 'head changed during the wait is not probed' 1 '' "$head_calls" 'PR head changed' --bypass --probe
+eq 'superseded head receives no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
+
+reset_case origin-arrives-during-wait
+unset VERCEL_TRUSTED_PREVIEW_ORIGIN
+export CI=true
+BYPASS_SECRET=offline-canary
+mkdir -p "$FIXTURE_DIR/variables"
+printf '{"value":"%s"}\n' "$DEPLOY_URL" > "$FIXTURE_DIR/variables/VERCEL_PREVIEW_ORIGIN_376_$FIXTURE_SHA"
+EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=offline-canary"
+origin_calls='pr view 376 -R fixture/repo --json headRefOid -q .headRefOid'
+origin_calls="$origin_calls"$'\n''repo view -R fixture/repo --json nameWithOwner -q .nameWithOwner'
+origin_calls="$origin_calls"$'\n'"api repos/fixture/repo/actions/variables/VERCEL_PREVIEW_ORIGIN_376_$FIXTURE_SHA --jq .value"
+origin_calls="$origin_calls"$'\n''repo view -R fixture/repo --json nameWithOwner -q .nameWithOwner'
+origin_calls="$origin_calls"$'\n'"api repos/fixture/repo/deployments?sha=$FIXTURE_SHA&per_page=10"
+origin_calls="$origin_calls"$'\n'"api repos/fixture/repo/deployments/101/statuses --jq $VERIFIED_QUERY"
+origin_calls="$origin_calls"$'\n''pr view 376 -R fixture/repo --json headRefOid -q .headRefOid'
+run_case 'CI reads a per-head origin published during the wait' 0 "$EXPECTED_PROBE_URL&x-vercel-set-bypass-cookie=true" "$origin_calls" '' --bypass --probe
+
+reset_case origin-still-missing
+unset VERCEL_TRUSTED_PREVIEW_ORIGIN
+export CI=true
+BYPASS_SECRET=offline-canary
+CASE_TIMEOUT=2
+missing_calls='pr view 376 -R fixture/repo --json headRefOid -q .headRefOid'
+missing_calls="$missing_calls"$'\n''repo view -R fixture/repo --json nameWithOwner -q .nameWithOwner'
+missing_calls="$missing_calls"$'\n'"api repos/fixture/repo/actions/variables/VERCEL_PREVIEW_ORIGIN_376_$FIXTURE_SHA --jq .value"
+run_case 'CI keeps waiting when the per-head origin never appears' 1 '' "$missing_calls" 'exact HTTPS VERCEL_TRUSTED_PREVIEW_ORIGIN' --bypass --probe
+eq 'missing origin sends no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
+
+reset_case rejected-message
+HTTP_CODE=404
+run_case 'rejected probe names HTTP 2xx' 1 '' "$FIRST_VERIFIED" 'HTTP 2xx' --probe
 
 printf 'preview-url.test.sh: %s passed, %s failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
