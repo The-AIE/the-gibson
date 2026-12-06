@@ -1,7 +1,10 @@
-# gibson-template-version: sha256:68966c67526ef7149a4b0a715f4e68b4c2748064cee1503ba2e96705259c0539
+# gibson-template-version: sha256:9a5004d5ee70ce8391e0fc0b5d5fd09d5982d8d6eaf2148b734b9e84a808cc4b
 # Runner floor: GitHub Actions runner >= v2.329.0 (actions/checkout v7
+
 # uses Node 24; v6+ writes credentials to a runner temp file). GitHub-hosted
+
 # runners already satisfy this. GHES or older self-hosted runners fail closed
+
 # in required jobs such as gibson-gate. See docs/13 and ci/README.md.
 # The Gibson — UX evaluation against Vercel preview (docs/07)
 # Install as .github/workflows/ux-eval.yml.
@@ -42,6 +45,7 @@ jobs:
       contents: read
       pull-requests: write  # gh pr comment for evaluator handoff
       deployments: read     # preview URL resolution
+      actions: read         # re-read VERCEL_PREVIEW_ORIGIN_<PR>_<SHA> during the wait
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,6 +94,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          GIBSON_EXPECTED_PREVIEW_SHA: ${{ github.event.pull_request.head.sha }}
+          VERCEL_TRUSTED_PREVIEW_ORIGIN: ${{ vars[format('VERCEL_PREVIEW_ORIGIN_{0}_{1}', github.event.pull_request.number, github.event.pull_request.head.sha)] || vars.VERCEL_TRUSTED_PREVIEW_ORIGIN }}
         run: |
           set -e
           echo "::add-mask::${VERCEL_AUTOMATION_BYPASS_SECRET:-__unset__}"
