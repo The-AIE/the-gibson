@@ -44,15 +44,16 @@ complete introduced range, including inherited commits, at the current head.
 3. A blocker cites file:line or an unmet acceptance criterion, a reachable
    trigger and its wrong outcome. Nits, speculation, optional improvements
    and rule candidates are notes. A real defect remains a blocker regardless
-   of its severity label, with one exception: a defect that already exists on
-   the base, and that no changed line reaches or makes worse, is
-   `kind: pre-existing` and never blocks. Give its `trigger:` and a `base:`
-   line with the evidence that it predates the diff and that no changed line
-   reaches it. If the diff adds a path into an old defect or widens its
-   effect, it is a blocker, not pre-existing. The linter checks only that
-   both lines are present; whether the diff reaches the defect is your
-   judgment. Do not duplicate findings already enforced by a
-   deterministic check that actually ran on this head.
+   of its severity label. A defect the diff reaches, or that the diff makes
+   worse, stays `kind: blocker` when that same defect also exists on the
+   base. `kind: pre-existing` records a defect that already exists on the
+   base and that no changed line reaches or makes worse. Give it a `trigger:`
+   line and a `base:` line whose evidence is a `path:line` on the base
+   revision or the base commit SHA where it reproduces, and state that no
+   changed line reaches it. The linter checks those lines and that `base:`
+   shape. Whether the diff reaches the defect is your judgment, and a
+   reached defect stays a blocker. Do not duplicate findings already
+   enforced by a deterministic check that actually ran on this head.
 4. Combine actionable findings into one response. After corrections, inspect
    the delta and its effect on the full introduced range. Carry unresolved
    findings forward; do not replace them with a fresh empty review history.

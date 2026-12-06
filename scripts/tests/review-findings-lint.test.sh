@@ -3,14 +3,21 @@
 #
 # Fixtures cover: well-formed review, blocker missing trigger, missing class,
 # unknown class, unknown kind, rule-candidate without trigger, verdict not last,
-# and the pre-existing kind (#758): accepted with trigger and base evidence,
-# rejected without either, and accepted when the field lines are nested bullets.
-# A malformed vocabulary (a bad `requires` list, a blocking kind that does not
-# require `trigger`, missing `kinds`/`classes`, an unknown `defaultKind`) is a
-# config error (exit 2) whatever the review contains, and makes an imported
-# lint() throw. Prototype keys (`constructor`) are not kinds or classes.
-# One mutation test works on a copy of the linter with the `requires` rule
-# removed: the no-trigger and no-base fixtures must both stop failing.
+# and the pre-existing kind (#758): accepted with trigger and base evidence
+# that is a path:line or a commit SHA, rejected without either, rejected for
+# `base: n/a` and `base: -`, and accepted when the field lines are nested
+# bullets. A later prose sub-bullet does not replace a field already set.
+# Requirable fields and their report wording live in the vocabulary file.
+# A malformed vocabulary (a bad `requires` list, a duplicate or non-string
+# entry, a non-boolean `blocking`, a non-lowercase kind or class key, a
+# blocking kind that does not require `trigger`, missing `fields`/`kinds`/
+# `classes`, an unknown `defaultKind`) is a config error (exit 2) whatever
+# the review contains, and makes an imported lint() throw. The vocabulary is
+# validated once, inside lint(). Prototype keys (`constructor`) are not kinds
+# or classes. The playbook and the review protocol keep a real defect
+# blocking. One mutation test works on a copy of the linter with the
+# `requires` rule removed: the no-trigger and no-base fixtures must both
+# stop failing.
 set -uo pipefail
 
 export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-gibson-sensor}"
@@ -35,7 +42,7 @@ trap 'rm -rf "$ROOT"' EXIT
 # expect <name> <fixture-file> <expected-rc> [expected-substring]
 expect() {
   local name="$1" file="$2" want_rc="$3" want_text="${4:-}" out rc
-  out=$(node "${SENSOR_UNDER_TEST:-$SENSOR}" --file "$file" 2>&1); rc=$?
+  out=$(node "$SENSOR" --file "$file" 2>&1); rc=$?
   if [[ "$rc" -ne "$want_rc" ]]; then
     bad "$name: rc=$rc want $want_rc: $out"
   elif [[ -n "$want_text" && "$out" != *"$want_text"* ]]; then
@@ -269,6 +276,88 @@ expect_vocab_error "vocabulary without classes exits 2" "$ROOT/no-classes.json" 
 expect_vocab_error "vocabulary without defaultKind exits 2" "$ROOT/no-default-kind.json" "$ROOT/no-trigger-default-kind.md" "defaultKind is not a known kind"
 expect_vocab_error "defaultKind naming a prototype key exits 2" "$ROOT/unknown-default-kind.json" "$ROOT/none.md" "defaultKind is not a known kind"
 
+# Kind and class keys are matched after the finding's kind is lowercased, so
+# a vocabulary keyed "Blocker" would skip the trigger requirement. Reject it.
+vocab_with "$ROOT/upper-kind.json" 'const d=v.kinds.blocker; delete v.kinds.blocker; v.kinds.Blocker=d; v.defaultKind="Blocker"'
+vocab_with "$ROOT/upper-class.json" 'v.classes.Logic=v.classes.logic; delete v.classes.logic'
+vocab_with "$ROOT/blocking-string.json" 'v.kinds.note.blocking="false"'
+vocab_with "$ROOT/requires-dup.json" 'v.kinds.blocker.requires=["trigger","trigger"]'
+vocab_with "$ROOT/requires-nested.json" 'v.kinds["pre-existing"].requires=[["base"]]'
+vocab_with "$ROOT/no-fields.json" 'delete v.fields'
+expect_vocab_error "kind key must be lowercase" "$ROOT/upper-kind.json" "$ROOT/none.md" "kind key 'Blocker' is not lowercase"
+expect_vocab_error "class key must be lowercase" "$ROOT/upper-class.json" "$ROOT/none.md" "class key 'Logic' is not lowercase"
+expect_vocab_error "blocking must be a boolean" "$ROOT/blocking-string.json" "$ROOT/none.md" "kind 'note' blocking is not a boolean"
+out=$(node "$SENSOR" --classes "$ROOT/blocking-string.json" --file "$ROOT/none.md" 2>&1); rc=$?
+if [[ "$rc" -eq 2 && "$out" != *"does not require"* ]]; then
+  ok "a string blocking value is not treated as blocking"
+else
+  bad "string blocking value (rc=$rc): $out"
+fi
+expect_vocab_error "duplicate requires entry exits 2" "$ROOT/requires-dup.json" "$ROOT/no-trigger.md" "lists required field 'trigger' more than once"
+expect_vocab_error "non-string requires entry exits 2" "$ROOT/requires-nested.json" "$ROOT/none.md" "requires a non-string field"
+expect_vocab_error "vocabulary without fields exits 2" "$ROOT/no-fields.json" "$ROOT/good.md" "the vocabulary has no fields object"
+
+# A field that exists only in the vocabulary file is required and parsed.
+# That fails if the script still hard-codes the field list.
+vocab_with "$ROOT/witness-field.json" 'v.fields.witness={missing:"witness line"}; v.kinds.note.requires=["witness"]'
+cat > "$ROOT/note-no-witness.md" <<'EOF'
+### Findings
+- `a.ts:10` — observation
+  kind: note
+  class: style
+
+VERDICT: APPROVE
+EOF
+cat > "$ROOT/note-witness.md" <<'EOF'
+### Findings
+- `a.ts:10` — observation
+  kind: note
+  class: style
+  witness: the comment on line 4
+
+VERDICT: APPROVE
+EOF
+out=$(node "$SENSOR" --classes "$ROOT/witness-field.json" --file "$ROOT/note-no-witness.md" 2>&1); rc=$?
+if [[ "$rc" -eq 1 && "$out" == *"note finding without witness line"* ]]; then
+  ok "a field declared only in the vocabulary is required"
+else
+  bad "witness field required (rc=$rc): $out"
+fi
+out=$(node "$SENSOR" --classes "$ROOT/witness-field.json" --file "$ROOT/note-witness.md" 2>&1); rc=$?
+if [[ "$rc" -eq 0 && "$out" == *"clean"* ]]; then
+  ok "a field declared only in the vocabulary is parsed"
+else
+  bad "witness field parsed (rc=$rc): $out"
+fi
+
+# lint() is the one vocabulary check. main() does not call it again.
+vocab_calls=$(grep -c 'validateVocab(' "$SENSOR" || true)
+[[ "$vocab_calls" -eq 2 ]] && ok "vocabulary is validated once" \
+  || bad "validateVocab( call count $vocab_calls want 2"
+
+# The dispatch prompt and the review protocol keep the blocking rule.
+# A pre-existing label is not an exception that drops it.
+for doc in "$SCRIPT_DIR/../../playbooks/reviewer.md" "$SCRIPT_DIR/../../docs/review-protocol.md"; do
+  doc_name=$(basename "$doc")
+  if grep -E -q 'never blocks|one exception|does not block' "$doc"; then
+    bad "$doc_name loosens the blocking rule"
+  elif ! grep -q 'pre-existing' "$doc" || ! grep -q 'path:line' "$doc"; then
+    bad "$doc_name does not state the pre-existing base shape"
+  elif ! grep -E -q 'remains a blocker|still blocking' "$doc"; then
+    bad "$doc_name lost the blocking rule"
+  else
+    ok "$doc_name keeps a real defect blocking"
+  fi
+done
+
+# The old indirection is gone. The name is split so this check can see it.
+dead_hook="SENSOR_UNDER_""TEST"
+if grep -q "$dead_hook" "$SCRIPT_DIR/review-findings-lint.test.sh"; then
+  bad "expect still routes through a sensor override hook"
+else
+  ok "expect invokes the sensor path directly"
+fi
+
 # Prototype keys are not vocabulary entries.
 cat > "$ROOT/proto-kind.md" <<'EOF'
 ### Findings
@@ -302,6 +391,111 @@ cat > "$ROOT/pre-existing-nested.md" <<'EOF'
 VERDICT: APPROVE
 EOF
 expect "pre-existing with nested-bullet field lines passes" "$ROOT/pre-existing-nested.md" 0 "clean"
+
+# A later explanatory sub-bullet must not replace a field already set, and a
+# capitalised prose label is not a field name. The kind stays blocker, so a
+# missing trigger is still reported.
+cat > "$ROOT/overwrite-kind.md" <<'EOF'
+### Findings
+- `a.ts:10` — drops the exit status of the child
+  kind: blocker
+  class: ignored-error-return
+  - Trigger: unclear, see thread
+  - Base: see #12
+  - kind: note for later
+
+VERDICT: REQUEST_CHANGES
+EOF
+expect "a later kind sub-bullet does not clear the trigger requirement" "$ROOT/overwrite-kind.md" 1 "blocking finding without trigger"
+
+cat > "$ROOT/overwrite-trigger.md" <<'EOF'
+### Findings
+- `a.ts:10` — drops the exit status of the child
+  kind: blocker
+  class: ignored-error-return
+  trigger: child exits 1 => the script still reports success
+  - trigger:
+  - base: n/a
+
+VERDICT: REQUEST_CHANGES
+EOF
+expect "a later empty or weak sub-bullet does not replace a real trigger" "$ROOT/overwrite-trigger.md" 0 "clean"
+
+cat > "$ROOT/prose-base.md" <<'EOF'
+### Findings
+- `a.ts:10` — bare catch swallows the error; present before this diff
+  kind: pre-existing
+  class: ignored-error-return
+  trigger: fetch rejects => the error is swallowed and the caller sees success
+  - Base: see #12
+
+VERDICT: APPROVE
+EOF
+out=$(node "$SENSOR" --file "$ROOT/prose-base.md" 2>&1); rc=$?
+if [[ "$rc" -eq 1 && "$out" == *"without base evidence"* && "$out" != *"path:line"* ]]; then
+  ok "a capitalised Base sub-bullet is not base evidence"
+else
+  bad "capitalised Base sub-bullet (rc=$rc): $out"
+fi
+
+cat > "$ROOT/keep-base.md" <<'EOF'
+### Findings
+- `a.ts:10` — bare catch swallows the error; present before this diff
+  kind: pre-existing
+  class: ignored-error-return
+  trigger: fetch rejects => the error is swallowed and the caller sees success
+  base: a.ts:10 at the base commit has the same bare catch; no changed line reaches it
+  - base: n/a
+
+VERDICT: APPROVE
+EOF
+expect "a later base sub-bullet does not replace real base evidence" "$ROOT/keep-base.md" 0 "clean"
+
+# base: is not a presence check. n/a and a dash fail; a commit SHA passes.
+cat > "$ROOT/base-na.md" <<'EOF'
+### Findings
+- `a.ts:10` — bare catch swallows the error; present before this diff
+  kind: pre-existing
+  class: ignored-error-return
+  trigger: fetch rejects => the error is swallowed and the caller sees success
+  base: n/a
+
+VERDICT: APPROVE
+EOF
+cat > "$ROOT/base-dash.md" <<'EOF'
+### Findings
+- `a.ts:10` — bare catch swallows the error; present before this diff
+  kind: pre-existing
+  class: ignored-error-return
+  trigger: fetch rejects => the error is swallowed and the caller sees success
+  base: -
+
+VERDICT: APPROVE
+EOF
+cat > "$ROOT/base-sha.md" <<'EOF'
+### Findings
+- `a.ts:10` — bare catch swallows the error; present before this diff
+  kind: pre-existing
+  class: ignored-error-return
+  trigger: fetch rejects => the error is swallowed and the caller sees success
+  base: 3ecd7448ccee4255740f0909c861e3ef9c616a5b on the base revision; no changed line reaches it
+
+VERDICT: APPROVE
+EOF
+cat > "$ROOT/base-issue.md" <<'EOF'
+### Findings
+- `a.ts:10` — bare catch swallows the error; present before this diff
+  kind: pre-existing
+  class: ignored-error-return
+  trigger: fetch rejects => the error is swallowed and the caller sees success
+  base: see #1234567
+
+VERDICT: APPROVE
+EOF
+expect "pre-existing base n/a fails" "$ROOT/base-na.md" 1 "base evidence is not a path:line or commit SHA"
+expect "pre-existing base dash fails" "$ROOT/base-dash.md" 1 "base evidence is not a path:line or commit SHA"
+expect "pre-existing base issue number fails" "$ROOT/base-issue.md" 1 "base evidence is not a path:line or commit SHA"
+expect "pre-existing base commit SHA passes" "$ROOT/base-sha.md" 0 "clean"
 
 # An imported lint() fails closed on a bad vocabulary instead of dropping the
 # requirement.

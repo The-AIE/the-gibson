@@ -1,11 +1,15 @@
 {
   "schema": "gibson.review-finding-classes/v1",
   "authority": "report-only",
-  "description": "Closed vocabularies for reviewer findings (#401). A finding carries one `kind:` and one `class:` line. A kind may list `requires`: field lines (`trigger`, `base`) a finding of that kind must carry; a blocking kind must list `trigger`. scripts/review-findings-lint.mjs reads this file; extending a vocabulary is a reviewed change to this file, not a reviewer improvisation.",
+  "description": "Closed vocabularies for reviewer findings (#401). A finding carries one `kind:` and one `class:` line. `fields` is the requirable-field list: each entry is a line a kind may name in `requires`, with the wording used when that line is missing. A blocking kind must list `trigger`. scripts/review-findings-lint.mjs reads this file and builds its field parser from `fields`; extending a vocabulary is a reviewed change to this file, not a reviewer improvisation.",
+  "fields": {
+    "trigger": { "missing": "trigger" },
+    "base": { "missing": "base evidence", "evidence": "path-line-or-sha" }
+  },
   "kinds": {
     "blocker": { "blocking": true, "requires": ["trigger"], "description": "Must be fixed before merge. Requires a `trigger:` line naming a concrete input, state or call sequence reachable in the diff and the wrong outcome it produces." },
     "note": { "blocking": false, "description": "Observation without a reachable trigger. Never blocks." },
-    "pre-existing": { "blocking": false, "requires": ["trigger", "base"], "description": "A real defect that predates the diff and that no changed line reaches or makes worse. Filed so it is tracked, never charged to the author and never a blocker. Requires a `trigger:` line like a blocker, and a `base:` line giving the evidence that the defect already exists on the base revision (the file and line there, or the base commit where it reproduces) and stating that no changed line reaches it. A diff that adds a path into the defect or widens its effect makes it a blocker instead. The linter checks that both lines are present; whether the diff reaches the defect is reviewer judgment and is not checked." },
+    "pre-existing": { "blocking": false, "requires": ["trigger", "base"], "description": "A defect that already exists on the base revision and that no changed line reaches or makes worse. Recorded so it is tracked and is not charged to the author of this diff. A defect the diff reaches, or that the diff makes worse, stays a blocker and is filed as kind blocker. Requires a `trigger:` line like a blocker, and a `base:` line that contains a path:line on the base revision or the commit SHA where it reproduces, and that states no changed line reaches it. The linter checks that both lines are present and that `base:` has that shape. Whether the diff reaches the defect is reviewer judgment." },
     "rule-candidate": { "blocking": false, "description": "A pattern no configured deterministic tool covers. Filed so a rule can be proposed; never a blocker." }
   },
   "defaultKind": "blocker",
