@@ -875,6 +875,21 @@ d=$(fx_new og10); fx_commits "$d" "$GROK"; fx_files "$d" scripts/digest.sh; fx_c
 expect "(og10) independent reviewer is eligible for any author vendor" "$d" pass success 0
 d=$(fx_new og11); fx_commits "$d" "$OWNER|$OWNER|false"; set_msg "$d" 0 "fix: no trailer"; fx_files "$d" docs/guide.md; fx_comments "$d" "$INDEP|NONE|aie-independent-review|999|7|2026-10-05T10:30:00Z|$(receipt "$HEAD" pass)"
 expect "(og11) independent receipt from the wrong App id is not evidence" "$d" identity-unresolved failure 1
+DEP='dependabot[bot]'   # listed (vendor human, author only) so a Dependabot head can reach a reviewer instead of failing closed
+d=$(fx_new dep1); fx_commits "$d" "$DEP|web-flow|true"; fx_files "$d" .github/workflows/eval-gate.yml; fx_reviews "$d" "$DEVIN_OK"
+expect "(dep1) GitHub-signed Dependabot commit + cross-vendor APPROVE => pass" "$d" pass success 0; expect_av "(dep1)" '["human"]'
+d=$(fx_new dep2); fx_commits "$d" "$DEP|web-flow|true"; fx_files "$d" .github/workflows/eval-gate.yml
+expect "(dep2) a listed Dependabot author is not itself a review: still pending" "$d" no-receipt-at-head pending 0
+d=$(fx_new dep3); fx_commits "$d" "$DEP|web-flow|true" "$OWNER|$OWNER|false"; set_msg "$d" 1 "fix: no trailer"; fx_files "$d" .github/workflows/eval-gate.yml; fx_comments "$d" "$INDEP_PASS"
+expect "(dep3) Dependabot + trailerless owner commit (the #768 shape) cleared by the independent reviewer" "$d" pass success 0
+d=$(fx_new dep4); fx_commits "$d" "$DEP|web-flow|true" "$OWNER|$OWNER|false"; set_msg "$d" 1 "fix: no trailer"; fx_files "$d" .github/workflows/eval-gate.yml; fx_reviews "$d" "$DEVIN_OK"
+expect "(dep4) listing Dependabot does not relax the owner-unvendored rule" "$d" identity-unresolved failure 1; expect_detail "(dep4)" "mrhinkle:owner-unvendored"
+d=$(fx_new dep5); fx_commits "$d" "$DEP|web-flow|true"; fx_files "$d" docs/guide.md; fx_reviews "$d" "$DEP|Bot|APPROVED|$HEAD|1|2026-10-05T10:00:00Z"
+expect "(dep5) Dependabot has no reviewer role: its own APPROVE is not evidence" "$d" no-receipt-at-head pending 0
+for lookalike in 'dependabot-preview[bot]' 'dependabot[bot]x' 'dependabot'; do
+  d=$(fx_new "dep6-$lookalike"); fx_commits "$d" "$lookalike|web-flow|true"; fx_files "$d" docs/guide.md; fx_reviews "$d" "$DEVIN_OK"
+  expect "(dep6) look-alike author $lookalike stays unresolved" "$d" identity-unresolved failure 1
+done
 d=$(fx_new og12); fx_commits "$d" "$GROK"; fx_files "$d" docs/guide.md
 for spec in 'i.roles=["author","reviewer"]' 'i.appId=null' 'i.appSlug=null' 'c.attestationVendors.push("independent")'; do
   node -e 'const c=require(process.argv[1]); const i=c.identities.find(x=>x.vendor==="independent"); eval(process.argv[2]); process.stdout.write(JSON.stringify(c))' "$CFG" "$spec" > "$ROOT/indep.json"
