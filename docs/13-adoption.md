@@ -184,6 +184,16 @@ From `ci/` and `templates/target-repo/`:
    jobs need both. Without the surface filter every PR is treated as
    UI-affecting; without the preview resolver a UI PR fails closed.
 
+Copied `ci/*.yml` templates pin `actions/checkout` v7 and `actions/setup-node`
+v7, which run on Node 24 and need a GitHub Actions runner **>= v2.329.0**.
+GitHub-hosted runners already meet that floor. On GHES or an older self-hosted
+runner, required jobs such as `gibson-gate` fail closed and block every PR.
+The same floor is noted in each template header and in `ci/README.md`. After
+a Gibson update that changes template stamps, re-copy the shipped `ci/*.yml`
+files into `.github/workflows/` (or the drift check in
+`scripts/gibson-template-drift.sh` will exit 1) and confirm the runner version
+before the first required-check run.
+
 ### Preview access (do this at adoption, not at the first red gate)
 
 UX eval, ZAP, and the posture probe all target the **preview deployment**. If the

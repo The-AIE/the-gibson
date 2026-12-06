@@ -10,6 +10,12 @@ and any migration note. Sync PRs (docs/18) quote the relevant entries verbatim.
 
 ## Unreleased
 
+### ci/ templates: checkout v7.0.1 and setup-node v7.2.0 (#768)
+
+- **What changed:** The five shipped `ci/` workflow templates now pin `actions/checkout` v7.0.1 (`3d3c42e5…`) and `actions/setup-node` v7.2.0 (`8fccf151…`), matching the SHA-plus-version-comment style already used in this repository. Checkouts that do not need persisted git credentials set `persist-credentials: false`. `ci/schema-guard.yml` still fetches missing base/head SHAs on private repos, but does so with a one-shot auth header (same pattern as `ci/gibson-gate.yml`) rather than leaving `GITHUB_TOKEN` in `.git/config`. Template headers, `ci/README.md` and `docs/13-adoption.md` state the runner floor: GitHub Actions runner **>= v2.329.0**.
+- **Why:** Dependabot only scans `.github/workflows/`, so adopter copies of `ci/` had stayed on checkout v4.2.2 (three majors behind). checkout v7 is a Node 24 runtime, moves credentials to a runner temp file, and blocks some fork-PR flows for `pull_request_target` / `workflow_run` (these templates stay on `pull_request` / `schedule` / `workflow_dispatch`).
+- **Migration:** Re-copy the five `ci/*.yml` templates into the adopter's `.github/workflows/` after updating The Gibson. Until you do, `scripts/gibson-template-drift.sh` exits 1 on stamp/content drift. Confirm self-hosted or GHES runners are at least v2.329.0 before the next required-check run. `actions/upload-artifact` in these templates remains on v4.6.2 for a follow-up bump.
+
 ### review-evidence: register `dependabot[bot]` as a human author identity
 `config/review-evidence.v1.json` now lists `dependabot[bot]` with vendor `human` and role `author` only (the same shape as the #459 `dmessing` entry; Mark approved, 2026-12-05). Before, any Dependabot head failed closed as `identity-unresolved` before a reviewer could be considered, so no Dependabot PR could ever clear `review-evidence`. Vendor `human` excludes no reviewer, so a Dependabot head still needs an independent approval at the exact head plus the required checks; the entry grants no reviewer role, no `appSlug`/`appId` and no attestation vendor. Look-alike logins stay unresolved and a trailerless owner commit on the same head still needs the independent reviewer. Forks that take this update gain the same behaviour; remove the entry to keep Dependabot unresolved.
 
