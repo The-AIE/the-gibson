@@ -1,4 +1,4 @@
-# gibson-template-version: sha256:e83808428e204b049c712e840b656ef60268bca635ca71bcf1ec99928c36d9c5
+# gibson-template-version: sha256:70a33d9f3e4826ae566f62aa1860b2893b3f3fc98e6a8ae21cd49faba0d9c877
 # Runner floor: GitHub Actions runner >= v2.329.0 (actions/checkout v7
 
 # uses Node 24; v6+ writes credentials to a runner temp file). GitHub-hosted
@@ -173,7 +173,6 @@ jobs:
     permissions:
       contents: read
       deployments: read
-      actions: read # re-read VERCEL_PREVIEW_ORIGIN_<PR>_<SHA> during the wait
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -185,6 +184,8 @@ jobs:
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
           GIBSON_EXPECTED_PREVIEW_SHA: ${{ github.event.pull_request.head.sha }}
           VERCEL_TRUSTED_PREVIEW_ORIGIN: ${{ vars[format('VERCEL_PREVIEW_ORIGIN_{0}_{1}', github.event.pull_request.number, github.event.pull_request.head.sha)] || vars.VERCEL_TRUSTED_PREVIEW_ORIGIN }}
+          # Optional: Variables: read on this repo, so a per-head origin published during the wait is used. GITHUB_TOKEN cannot read variables.
+          GIBSON_PREVIEW_VARIABLES_TOKEN: ${{ secrets.GIBSON_PREVIEW_VARIABLES_TOKEN }}
         run: |
           set -e
           echo "::add-mask::${VERCEL_AUTOMATION_BYPASS_SECRET:-__unset__}"
@@ -220,7 +221,6 @@ jobs:
     permissions:
       contents: read
       deployments: read
-      actions: read # re-read VERCEL_PREVIEW_ORIGIN_<PR>_<SHA> during the wait
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -231,6 +231,8 @@ jobs:
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
           GIBSON_EXPECTED_PREVIEW_SHA: ${{ github.event.pull_request.head.sha }}
           VERCEL_TRUSTED_PREVIEW_ORIGIN: ${{ vars[format('VERCEL_PREVIEW_ORIGIN_{0}_{1}', github.event.pull_request.number, github.event.pull_request.head.sha)] || vars.VERCEL_TRUSTED_PREVIEW_ORIGIN }}
+          # Optional: Variables: read on this repo, so a per-head origin published during the wait is used. GITHUB_TOKEN cannot read variables.
+          GIBSON_PREVIEW_VARIABLES_TOKEN: ${{ secrets.GIBSON_PREVIEW_VARIABLES_TOKEN }}
         run: |
           set -e
           echo "::add-mask::${VERCEL_AUTOMATION_BYPASS_SECRET:-__unset__}"
