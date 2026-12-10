@@ -15,14 +15,15 @@ eq() {
   if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1 (expected '$3', got '$2')"; fi
 }
 
-export REAL_NODE REAL_JQ REAL_SLEEP FIXTURE_SHA FIXTURE_DIR GH_LOG STUB_PIDS
+export REAL_NODE REAL_JQ REAL_SLEEP REAL_DATE FIXTURE_SHA FIXTURE_DIR GH_LOG STUB_PIDS
 REAL_NODE=$(command -v node)
 REAL_JQ=$(command -v jq)
 REAL_SLEEP=$(command -v sleep)
+REAL_DATE=$(command -v date)
 FIXTURE_SHA=0123456789abcdef0123456789abcdef01234567
 BIN="$ROOT/bin"
 mkdir -p "$BIN"
-for tool in bash date head cat awk; do
+for tool in bash head cat awk mktemp rm; do
   ln -s "$(command -v "$tool")" "$BIN/$tool"
 done
 
@@ -39,7 +40,7 @@ case "$1 $2" in
     fi
     count=$((count + 1))
     printf '%s\n' "$count" > "$FIXTURE_DIR/pr-view.count"
-    if [[ "$count" -ge 2 && -n "${SECOND_HEAD_SHA:-}" ]]; then
+    if [[ "$count" -ge "${HEAD_CHANGES_AT:-2}" && -n "${SECOND_HEAD_SHA:-}" ]]; then
       printf '%s\n' "$SECOND_HEAD_SHA"
     else
       printf '%s\n' "$FIXTURE_SHA"
@@ -68,11 +69,26 @@ case "$1 $2" in
     ;;
   api\ repos/fixture/repo/actions/variables/*)
     [[ "${3:-}" == --jq && "$4" == .value ]] || exit 92
+    if [[ -n "${EXPECTED_VARIABLES_TOKEN:-}" && "${GH_TOKEN:-}" == "$EXPECTED_VARIABLES_TOKEN" ]]; then
+      echo variables-token >> "$FIXTURE_DIR/token.log"
+    else
+      echo other-token >> "$FIXTURE_DIR/token.log"
+    fi
+    reads=0
+    if [[ -f "$FIXTURE_DIR/variable-read.count" ]]; then
+      reads=$(cat "$FIXTURE_DIR/variable-read.count")
+    fi
+    reads=$((reads + 1))
+    printf '%s\n' "$reads" > "$FIXTURE_DIR/variable-read.count"
+    if [[ -n "${VARIABLE_READ_ERROR:-}" ]]; then
+      echo 'gh: Resource not accessible by integration (HTTP 403)' >&2
+      exit 1
+    fi
     var_name=${2##*/}
-    if [[ -f "$FIXTURE_DIR/variables/$var_name" ]]; then
+    if [[ -f "$FIXTURE_DIR/variables/$var_name" && "$reads" -ge "${VARIABLE_FROM_READ:-1}" ]]; then
       exec "$REAL_JQ" -r "$4" "$FIXTURE_DIR/variables/$var_name"
     fi
-    echo 'variable not found' >&2
+    echo 'gh: Not Found (HTTP 404)' >&2
     exit 1
     ;;
   *) echo "Unexpected gh call: $*" >&2; exit 93 ;;
@@ -119,12 +135,29 @@ printf '%s\n%s' "$code" "$location"
 exit "$CURL_EXIT"
 STUB
 
+# With FAKE_CLOCK set, `date +%s` reads that file and `sleep N` advances it
+# by N, so a case can poll several times without waiting in real time.
 cat > "$BIN/sleep" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$$" >> "$STUB_PIDS"
+if [[ -n "${FAKE_CLOCK:-}" ]]; then
+  now=$(<"$FAKE_CLOCK")
+  printf '%s\n' "$((now + ${1%s}))" > "$FAKE_CLOCK"
+  printf '%s\n' "$1" >> "$FIXTURE_DIR/sleep.log"
+  exit 0
+fi
 exec "$REAL_SLEEP" "$@"
 STUB
-chmod +x "$BIN/gh" "$BIN/node" "$BIN/sleep" "$ROOT/curl-stub"
+
+cat > "$BIN/date" <<'STUB'
+#!/usr/bin/env bash
+if [[ -n "${FAKE_CLOCK:-}" && "$*" == +%s ]]; then
+  printf '%s\n' "$(<"$FAKE_CLOCK")"
+  exit 0
+fi
+exec "$REAL_DATE" "$@"
+STUB
+chmod +x "$BIN/gh" "$BIN/node" "$BIN/sleep" "$BIN/date" "$ROOT/curl-stub"
 
 DEPLOY_URL=https://first-preview.vercel.app
 CHECK_URL=https://check-preview.vercel.app
@@ -159,7 +192,10 @@ reset_case() {
   export CHECKS_EXIT=0 ID_TERMINATOR=none CURL_EXIT=0 HTTP_CODE=200
   export REDIRECT_TO="" REDIRECT_LOCATION="" REDIRECT_CODE=200
   export EXPECTED_PROBE_URL="$DEPLOY_URL"
-  unset CI HANG_INSPECT SECOND_HEAD_SHA
+  unset CI HANG_INSPECT SECOND_HEAD_SHA HEAD_CHANGES_AT FAKE_CLOCK
+  unset GIBSON_PREVIEW_VARIABLES_TOKEN EXPECTED_VARIABLES_TOKEN VARIABLE_READ_ERROR VARIABLE_FROM_READ
+  CASE_TMPDIR="$FIXTURE_DIR/tmp"
+  mkdir -p "$CASE_TMPDIR"
   BYPASS_SECRET=""
   export GIBSON_EXPECTED_PREVIEW_SHA="$FIXTURE_SHA"
   export VERCEL_TRUSTED_PREVIEW_ORIGIN="$DEPLOY_URL"
@@ -171,11 +207,12 @@ run_case() {
   local name="$1" expected_exit="$2" expected_url="$3" expected_calls="$4" expected_error="$5"
   shift 5
   local result started="$SECONDS" child alive=0
-  run_with_wall_timeout 10 env PATH="$BIN" VERCEL_AUTOMATION_BYPASS_SECRET="$BYPASS_SECRET" \
+  run_with_wall_timeout 10 env PATH="$BIN" TMPDIR="$CASE_TMPDIR" VERCEL_AUTOMATION_BYPASS_SECRET="$BYPASS_SECRET" \
     bash "$PREVIEW_URL_SCRIPT" 376 --repo fixture/repo --timeout "$CASE_TIMEOUT" "$@" \
     > "$FIXTURE_DIR/stdout" 2> "$FIXTURE_DIR/stderr"
   result=$?
   eq "$name: exit" "$result" "$expected_exit"
+  eq "$name: no scratch files remain" "$(ls -A "$CASE_TMPDIR" 2>/dev/null)" ''
   if [[ -n "$expected_url" ]]; then
     printf '%s\n' "$expected_url" > "$FIXTURE_DIR/expected-stdout"
   else
@@ -189,12 +226,27 @@ run_case() {
   raw_calls=$(cat "$GH_LOG")
   recheck_line='pr view 376 -R fixture/repo --json headRefOid -q .headRefOid'
   compared="$raw_calls"
-  # A chosen URL is re-checked against the trusted head before it is probed
-  # or printed. Call lists name the lookup; this one extra view is that check.
-  if [[ "$compared" == "$expected_calls"$'\n'"$recheck_line" ]]; then
-    compared="$expected_calls"
+  # A chosen URL is re-checked against the trusted head before each probe
+  # request and before it is printed. Call lists name the lookup; the
+  # trailing views are those checks, and their number is asserted below.
+  local rest rechecks=0 expected_rechecks
+  if [[ "$raw_calls" == "$expected_calls"* ]]; then
+    rest=${raw_calls#"$expected_calls"}
+    while [[ "$rest" == $'\n'"$recheck_line"* ]]; do
+      rest=${rest#$'\n'"$recheck_line"}
+      rechecks=$((rechecks + 1))
+    done
+    [[ -n "$rest" ]] || compared="$expected_calls"
   fi
   eq "$name: exact gh calls" "$compared" "$expected_calls"
+  if [[ "$compared" == "$expected_calls" ]]; then
+    expected_rechecks=0
+    if [[ -n "${GIBSON_EXPECTED_PREVIEW_SHA:-}" ]]; then
+      expected_rechecks=$(wc -l < "$FIXTURE_DIR/curl-attempts.log" | tr -d ' ')
+      [[ "$expected_exit" != 0 ]] || expected_rechecks=$((expected_rechecks + 1))
+    fi
+    eq "$name: head re-checked before each request and the output" "$rechecks" "$expected_rechecks"
+  fi
   if [[ "$expected_exit" == 0 && -n "${GIBSON_EXPECTED_PREVIEW_SHA:-}" ]]; then
     case "$raw_calls" in
       *"$recheck_line") ok "$name: rechecked head before printing" ;;
@@ -453,6 +505,27 @@ printf '%s\n' '[{"state":"success","creator":{"login":"vercel[bot]","type":"Bot"
 run_case 'provider default excludes other hosts' 1 '' "$BOTH_VERIFIED" 'no preview URL' --probe
 eq 'unconfigured host receives no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
 
+VERCEL_BOT='"creator":{"login":"vercel[bot]","type":"Bot"}'
+for newer in failure error no-url; do
+  reset_case "public-newer-$newer"
+  unset VERCEL_TRUSTED_PREVIEW_ORIGIN
+  if [[ "$newer" == no-url ]]; then
+    printf '[{"state":"success",%s,"environment_url":"","target_url":""}]\n' "$VERCEL_BOT" > "$FIXTURE_DIR/101.json"
+  else
+    printf '[{"state":"%s",%s,"environment_url":"https://other-preview.vercel.app"}]\n' "$newer" "$VERCEL_BOT" > "$FIXTURE_DIR/101.json"
+  fi
+  printf '[{"state":"success",%s,"environment_url":"%s"}]\n' "$VERCEL_BOT" "$LAST_URL" > "$FIXTURE_DIR/102.json"
+  EXPECTED_PROBE_URL="$LAST_URL"
+  run_case "public probe scans past a newer finished $newer record" 0 "$LAST_URL" "$BOTH_VERIFIED" '' --probe
+done
+
+reset_case public-newer-pending
+unset VERCEL_TRUSTED_PREVIEW_ORIGIN
+printf '[{"state":"pending",%s,"target_url":"https://vercel.com/team/app/1"}]\n' "$VERCEL_BOT" > "$FIXTURE_DIR/101.json"
+printf '[{"state":"success",%s,"environment_url":"%s"}]\n' "$VERCEL_BOT" "$LAST_URL" > "$FIXTURE_DIR/102.json"
+run_case 'public probe waits for a newer in-progress Vercel deployment' 1 '' "$FIRST_VERIFIED" 'no preview URL' --probe
+eq 'in-progress public replacement makes no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
+
 reset_case unidentified-deployment
 printf '%s\n' '[{"state":"pending","environment":"Preview","environment_url":"","target_url":""}]' > "$FIXTURE_DIR/101.json"
 printf '[{"state":"success","environment":"Preview","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/102.json"
@@ -473,6 +546,42 @@ printf '[{"state":"success","environment":"Preview","environment_url":"%s"}]\n' 
 BYPASS_SECRET=offline-canary
 EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=offline-canary"
 run_case 'failed sibling deployment does not block the trusted origin' 0 "$EXPECTED_PROBE_URL&x-vercel-set-bypass-cookie=true" "$BOTH_VERIFIED" '' --bypass --probe
+
+reset_case no-statuses-yet
+printf '%s\n' '[]' > "$FIXTURE_DIR/101.json"
+printf '[{"state":"success","environment":"Preview","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/102.json"
+BYPASS_SECRET=offline-canary
+run_case 'newer deployment with no statuses blocks an older trusted success' 1 '' "$BOTH_VERIFIED" 'no preview URL' --bypass --probe
+eq 'status-less replacement makes no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
+
+reset_case pending-no-environment
+printf '%s\n' '[{"state":"pending","environment_url":"https://other-preview.vercel.app"}]' > "$FIXTURE_DIR/101.json"
+printf '[{"state":"success","environment":"Preview","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/102.json"
+BYPASS_SECRET=offline-canary
+run_case 'in-progress deployment with no environment blocks an older trusted success' 1 '' "$BOTH_VERIFIED" 'no preview URL' --bypass --probe
+eq 'environment-less replacement makes no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
+
+reset_case trusted-no-environment
+printf '%s\n' '[{"state":"in_progress","environment":"Other","target_url":"https://vercel.com/team/other/1"}]' > "$FIXTURE_DIR/101.json"
+printf '[{"state":"success","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/102.json"
+BYPASS_SECRET=offline-canary
+run_case 'trusted success naming no environment waits for any in-progress deployment' 1 '' "$BOTH_VERIFIED" 'no preview URL' --bypass --probe
+
+for sibling_state in failure error success inactive; do
+  reset_case "shared-environment-$sibling_state"
+  printf '[{"state":"%s","environment":"Preview","environment_url":"https://other-preview.vercel.app"}]\n' "$sibling_state" > "$FIXTURE_DIR/101.json"
+  printf '[{"state":"success","environment":"Preview","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/102.json"
+  BYPASS_SECRET=offline-canary
+  EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=offline-canary"
+  run_case "finished $sibling_state of another project in a shared environment does not block" 0 "$EXPECTED_PROBE_URL&x-vercel-set-bypass-cookie=true" "$BOTH_VERIFIED" '' --bypass --probe
+done
+
+reset_case pending-other-environment
+printf '%s\n' '[{"state":"pending","environment":"Preview – other","target_url":"https://vercel.com/team/other/1"}]' > "$FIXTURE_DIR/101.json"
+printf '[{"state":"success","environment":"Preview – app","environment_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/102.json"
+BYPASS_SECRET=offline-canary
+EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=offline-canary"
+run_case 'in-progress deployment in a different environment does not block' 0 "$EXPECTED_PROBE_URL&x-vercel-set-bypass-cookie=true" "$BOTH_VERIFIED" '' --bypass --probe
 
 reset_case multiple-projects
 printf '[{"state":"success","environment_url":"","target_url":"%s"}]\n' "$DEPLOY_URL" > "$FIXTURE_DIR/101.json"
@@ -520,9 +629,15 @@ printf '[{"state":"success","environment_url":"%s/app?lang=en"}]\n' "$DEPLOY_URL
 EXPECTED_PROBE_URL="$DEPLOY_URL/app?lang=en&x-vercel-protection-bypass=offline%26canary"
 run_case 'trusted URL preserves path and encodes credential' 0 "$EXPECTED_PROBE_URL&x-vercel-set-bypass-cookie=true" "$FIRST_VERIFIED" '' --bypass --probe
 
+export REAL_READLINK REAL_STAT
+REAL_READLINK=$(command -v readlink)
+REAL_STAT=$(command -v stat)
 cat > "$BIN/vercel" <<'STUB'
 #!/usr/bin/env bash
 echo inspected >> "$FIXTURE_DIR/cli.log"
+if out=$("$REAL_READLINK" "/proc/$$/fd/1" 2>/dev/null); then
+  printf '%s %s\n' "$out" "$("$REAL_STAT" -c %a "${out%/*}")" >> "$FIXTURE_DIR/cli-out.log"
+fi
 if [[ "${HANG_INSPECT:-0}" == 1 ]]; then
   exec sleep 30
 fi
@@ -534,6 +649,23 @@ chmod +x "$BIN/vercel"
 reset_case cli-plain
 echo '[]' > "$FIXTURE_DIR/deployments.json"
 run_case 'plain lookup can use a successful CLI result' 0 "$DEPLOY_URL" "$DEPLOY_CALLS" ''
+if [[ -s "$FIXTURE_DIR/cli-out.log" ]]; then
+  cli_out=$(cat "$FIXTURE_DIR/cli-out.log")
+  case "$cli_out" in
+    "$CASE_TMPDIR"/preview-url.??????/inspect.out\ 700) ok 'CLI output goes to a private mktemp directory' ;;
+    *) bad "CLI output goes to a private mktemp directory (got '$cli_out')" ;;
+  esac
+else
+  ok 'CLI output path not observable on this host (no /proc)'
+fi
+
+reset_case cli-no-scratch
+echo '[]' > "$FIXTURE_DIR/deployments.json"
+: > "$FIXTURE_DIR/cli.log"
+rmdir "$CASE_TMPDIR"
+CASE_TMPDIR="$FIXTURE_DIR/missing-tmp"
+run_case 'CLI fallback is skipped without a private scratch directory' 1 '' "$DEPLOY_CALLS" 'no preview URL'
+eq 'no CLI run without a private scratch directory' "$(cat "$FIXTURE_DIR/cli.log")" ''
 
 reset_case cli-failed
 echo '[]' > "$FIXTURE_DIR/deployments.json"
@@ -570,32 +702,91 @@ head_calls="$FIRST_VERIFIED"$'\n''pr view 376 -R fixture/repo --json headRefOid 
 run_case 'head changed during the wait is not probed' 1 '' "$head_calls" 'PR head changed' --bypass --probe
 eq 'superseded head receives no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
 
-reset_case origin-arrives-during-wait
-unset VERCEL_TRUSTED_PREVIEW_ORIGIN
-export CI=true
+reset_case head-moved-before-redirect
+export SECOND_HEAD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HEAD_CHANGES_AT=3
 BYPASS_SECRET=offline-canary
-mkdir -p "$FIXTURE_DIR/variables"
-printf '{"value":"%s"}\n' "$DEPLOY_URL" > "$FIXTURE_DIR/variables/VERCEL_PREVIEW_ORIGIN_376_$FIXTURE_SHA"
-EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=offline-canary"
-origin_calls='pr view 376 -R fixture/repo --json headRefOid -q .headRefOid'
-origin_calls="$origin_calls"$'\n''repo view -R fixture/repo --json nameWithOwner -q .nameWithOwner'
-origin_calls="$origin_calls"$'\n'"api repos/fixture/repo/actions/variables/VERCEL_PREVIEW_ORIGIN_376_$FIXTURE_SHA --jq .value"
-origin_calls="$origin_calls"$'\n''repo view -R fixture/repo --json nameWithOwner -q .nameWithOwner'
-origin_calls="$origin_calls"$'\n'"api repos/fixture/repo/deployments?sha=$FIXTURE_SHA&per_page=10"
-origin_calls="$origin_calls"$'\n'"api repos/fixture/repo/deployments/101/statuses --jq $VERIFIED_QUERY"
-origin_calls="$origin_calls"$'\n''pr view 376 -R fixture/repo --json headRefOid -q .headRefOid'
-run_case 'CI reads a per-head origin published during the wait' 0 "$EXPECTED_PROBE_URL&x-vercel-set-bypass-cookie=true" "$origin_calls" '' --bypass --probe
+EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=$BYPASS_SECRET"
+HTTP_CODE=307
+REDIRECT_LOCATION="$DEPLOY_URL/en"
+REDIRECT_TO="$DEPLOY_URL/en?x-vercel-protection-bypass=$BYPASS_SECRET"
+run_case 'head changed during the probe stops before the next request' 1 '' "$FIRST_VERIFIED"$'\n'"$recheck_line" 'PR head changed' --bypass --probe
+eq 'superseded head gets no redirect follow-up' "$(wc -l < "$FIXTURE_DIR/curl-attempts.log" | tr -d ' ')" 1
 
-reset_case origin-still-missing
-unset VERCEL_TRUSTED_PREVIEW_ORIGIN
-export CI=true
+reset_case head-moved-before-output
+export SECOND_HEAD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HEAD_CHANGES_AT=3
 BYPASS_SECRET=offline-canary
-CASE_TIMEOUT=2
-missing_calls='pr view 376 -R fixture/repo --json headRefOid -q .headRefOid'
-missing_calls="$missing_calls"$'\n''repo view -R fixture/repo --json nameWithOwner -q .nameWithOwner'
-missing_calls="$missing_calls"$'\n'"api repos/fixture/repo/actions/variables/VERCEL_PREVIEW_ORIGIN_376_$FIXTURE_SHA --jq .value"
+EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=$BYPASS_SECRET"
+run_case 'head changed after the probe prints no URL' 1 '' "$FIRST_VERIFIED"$'\n'"$recheck_line" 'PR head changed' --bypass --probe
+eq 'one probe before the head changed' "$(wc -l < "$FIXTURE_DIR/curl-attempts.log" | tr -d ' ')" 1
+
+VARS_TOKEN=fixture-variables-token
+VIEW_CALL='pr view 376 -R fixture/repo --json headRefOid -q .headRefOid'
+REPO_CALL='repo view -R fixture/repo --json nameWithOwner -q .nameWithOwner'
+VAR_CALL="api repos/fixture/repo/actions/variables/VERCEL_PREVIEW_ORIGIN_376_$FIXTURE_SHA --jq .value"
+LOOKUP_101="$REPO_CALL"$'\n'"api repos/fixture/repo/deployments?sha=$FIXTURE_SHA&per_page=10"$'\n'"api repos/fixture/repo/deployments/101/statuses --jq $VERIFIED_QUERY"
+
+ci_origin_case() {
+  reset_case "$1"
+  export CI=true GIBSON_PREVIEW_VARIABLES_TOKEN="$VARS_TOKEN" EXPECTED_VARIABLES_TOKEN="$VARS_TOKEN"
+  export FAKE_CLOCK="$FIXTURE_DIR/clock"
+  printf '%s\n' 1000000 > "$FAKE_CLOCK"
+  : > "$FIXTURE_DIR/sleep.log"
+  : > "$FIXTURE_DIR/token.log"
+  mkdir -p "$FIXTURE_DIR/variables"
+  BYPASS_SECRET=offline-canary
+  EXPECTED_PROBE_URL="$DEPLOY_URL?x-vercel-protection-bypass=offline-canary"
+}
+token_not_leaked() {
+  if grep -Fq "$VARS_TOKEN" "$FIXTURE_DIR/stdout" "$FIXTURE_DIR/stderr" "$GH_LOG"; then
+    bad "$1: variables token not printed"
+  else
+    ok "$1: variables token not printed"
+  fi
+}
+
+ci_origin_case origin-arrives-after-failed-poll
+unset VERCEL_TRUSTED_PREVIEW_ORIGIN
+export VARIABLE_FROM_READ=2
+CASE_TIMEOUT=20
+printf '{"value":"%s"}\n' "$DEPLOY_URL" > "$FIXTURE_DIR/variables/VERCEL_PREVIEW_ORIGIN_376_$FIXTURE_SHA"
+origin_calls="$VIEW_CALL"$'\n'"$REPO_CALL"$'\n'"$VAR_CALL"$'\n'"$REPO_CALL"$'\n'"$VAR_CALL"$'\n'"$LOOKUP_101"
+run_case 'CI reads a per-head origin that appears after a failed poll' 0 "$EXPECTED_PROBE_URL&x-vercel-set-bypass-cookie=true" "$origin_calls" '' --bypass --probe
+eq 'per-head origin: two variable reads' "$(cat "$FIXTURE_DIR/variable-read.count")" 2
+eq 'per-head origin: one poll interval between reads' "$(cat "$FIXTURE_DIR/sleep.log")" 5
+eq 'per-head origin: both reads use the variables token' "$(cat "$FIXTURE_DIR/token.log")" $'variables-token\nvariables-token'
+eq 'per-head origin: one probe, after the origin appeared' "$(wc -l < "$FIXTURE_DIR/curl-attempts.log" | tr -d ' ')" 1
+token_not_leaked 'per-head origin'
+
+ci_origin_case origin-replaces-shared
+VERCEL_TRUSTED_PREVIEW_ORIGIN="$LAST_URL"
+printf '{"value":"%s"}\n' "$DEPLOY_URL" > "$FIXTURE_DIR/variables/VERCEL_PREVIEW_ORIGIN_376_$FIXTURE_SHA"
+replace_calls="$VIEW_CALL"$'\n'"$REPO_CALL"$'\n'"$VAR_CALL"$'\n'"$LOOKUP_101"
+run_case 'per-head origin replaces a shared origin' 0 "$EXPECTED_PROBE_URL&x-vercel-set-bypass-cookie=true" "$replace_calls" '' --bypass --probe
+
+ci_origin_case origin-still-missing
+unset VERCEL_TRUSTED_PREVIEW_ORIGIN
+CASE_TIMEOUT=7
+missing_calls="$VIEW_CALL"$'\n'"$REPO_CALL"$'\n'"$VAR_CALL"$'\n'"$REPO_CALL"$'\n'"$VAR_CALL"
 run_case 'CI keeps waiting when the per-head origin never appears' 1 '' "$missing_calls" 'exact HTTPS VERCEL_TRUSTED_PREVIEW_ORIGIN' --bypass --probe
 eq 'missing origin sends no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
+
+ci_origin_case origin-read-denied
+VERCEL_TRUSTED_PREVIEW_ORIGIN="$DEPLOY_URL"
+export VARIABLE_READ_ERROR=1
+CASE_TIMEOUT=7
+printf '{"value":"%s"}\n' "$LAST_URL" > "$FIXTURE_DIR/variables/VERCEL_PREVIEW_ORIGIN_376_$FIXTURE_SHA"
+run_case 'a failed variable read does not fall back to the shared origin' 1 '' "$missing_calls" 'GIBSON_PREVIEW_VARIABLES_TOKEN needs Variables: read' --bypass --probe
+eq 'failed variable read sends no HTTP request' "$(cat "$FIXTURE_DIR/curl-attempts.log")" ''
+token_not_leaked 'failed variable read'
+
+ci_origin_case origin-no-token-empty
+unset VERCEL_TRUSTED_PREVIEW_ORIGIN GIBSON_PREVIEW_VARIABLES_TOKEN
+run_case 'CI without a variables token stops at once when no origin is set' 1 '' '' 'exact HTTPS VERCEL_TRUSTED_PREVIEW_ORIGIN' --bypass --probe
+
+ci_origin_case origin-no-token-shared
+unset GIBSON_PREVIEW_VARIABLES_TOKEN
+run_case 'CI without a variables token uses the startup origin' 0 "$EXPECTED_PROBE_URL&x-vercel-set-bypass-cookie=true" "$FIRST_VERIFIED" '' --bypass --probe
+eq 'no variable read without a variables token' "$(cat "$FIXTURE_DIR/token.log")" ''
 
 reset_case rejected-message
 HTTP_CODE=404

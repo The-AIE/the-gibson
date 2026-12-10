@@ -44,6 +44,10 @@ ENVIRONMENT
                                    stops before it can discover a deployment.
   VERCEL_TRUSTED_PREVIEW_ORIGIN    exact HTTPS origin supplied by trusted CI for
                                    this PR. Required with --bypass.
+  GIBSON_PREVIEW_VARIABLES_TOKEN   with CI set, a token with Variables: read on
+                                   this repository. Each pass then re-reads
+                                   VERCEL_PREVIEW_ORIGIN_<PR>_<head SHA>. The
+                                   default GITHUB_TOKEN cannot read variables.
   CI                               when set, the default timeout is 300s rather
                                    than 120s — a cold Vercel build routinely
                                    takes more than two minutes.
@@ -97,6 +101,18 @@ if [[ -n "$REPO" ]]; then
   REPO_ARGS=(-R "$REPO")
 fi
 
+# mktemp creates the directory 0700, so another local user cannot place a
+# symlink where CLI output or gh errors are written.
+workdir=""
+cleanup() {
+  if [[ -n "$workdir" ]]; then rm -rf -- "$workdir" 2>/dev/null || true; fi
+}
+trap cleanup EXIT
+ensure_workdir() {
+  [[ -n "$workdir" ]] && return 0
+  workdir=$(mktemp -d "${TMPDIR:-/tmp}/preview-url.XXXXXX" 2>/dev/null) || { workdir=""; return 1; }
+}
+
 # Try deployments via GraphQL / REST
 # 1) status checks with target URL
 try_checks() {
@@ -133,9 +149,11 @@ try_checks() {
 }
 
 # Latest status for one deployment. GitHub lists statuses newest-first.
-# The fourth field is the GitHub environment name, so a pending replacement
-# of the trusted project still blocks an older success in that environment
-# while a different project's deployment can be skipped.
+# The fourth field is the GitHub environment name, so an in-progress
+# replacement of the trusted project still blocks an older success in that
+# environment while a different project's deployment can be skipped.
+# A deployment with no statuses yields empty fields, which reads as an
+# unstarted deployment in an unknown environment.
 # Unit separator, not tab: a tab is IFS whitespace, so an empty URL would
 # collapse and the environment name would be read as the candidate.
 STATUS_JQ='.[0] | [(.state // ""), (if (.creator.login == "vercel[bot]" and .creator.type == "Bot") then "true" else "false" end), ((.environment_url | select(type == "string" and length > 0)) // .target_url // ""), (.environment // "")] | join("\u001f")'
@@ -149,17 +167,39 @@ blocking_env_has() {
   return 1
 }
 
-remember_blocking_env() {
+# A deployment that names no environment could be in any of them.
+remember_blocker() {
   local name="$1"
-  [[ -n "$name" ]] || return 0
+  if [[ -z "$name" ]]; then
+    blocking_unknown=1
+    return 0
+  fi
   blocking_env_has "$name" && return 0
   blocking_envs="${blocking_envs:-}${name}"$'\n'
+}
+
+trusted_blocked() {
+  local name="$1"
+  [[ "${blocking_unknown:-0}" -eq 1 ]] && return 0
+  [[ -n "${blocking_envs:-}" ]] || return 1
+  # A trusted success that names no environment may share one with any blocker.
+  [[ -n "$name" ]] || return 0
+  blocking_env_has "$name"
+}
+
+# A finished deployment is no longer about to replace anything. An empty
+# state means the deployment has no status yet.
+deployment_finished() {
+  case "$1" in
+    success|failure|error|inactive) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # 2) deployments API for the repo
 try_deployments() {
   local full id ids latest state vercel_publisher candidate environment_name authorized
-  local blocking_envs=""
+  local blocking_envs="" blocking_unknown=0
   full=$(gh repo view "${REPO_ARGS[@]}" --json nameWithOwner -q .nameWithOwner 2>/dev/null)
   [[ -n "$full" ]] || return 1
   ids=$(gh api "repos/${full}/deployments?sha=${SHA}&per_page=10" 2>/dev/null \
@@ -191,23 +231,27 @@ try_deployments() {
     if [[ "$BYPASS" -eq 1 || "$PROBE" -eq 1 ]]; then
       authorized=""
       if [[ -n "${VERCEL_TRUSTED_PREVIEW_ORIGIN:-}" ]]; then
-        # Newest-status-wins applies only to the trusted origin and to other
-        # deployments in that same GitHub environment. A failed or pending
-        # deployment of another project must not abort the search.
+        # Newest-status-wins applies to the trusted origin itself. Another
+        # deployment blocks an older trusted success only while it is still in
+        # progress and is in the same environment, or names none, because it
+        # may be the trusted project's replacement. A finished deployment of
+        # another project never blocks, even in a shared environment name.
         if authorized=$(verified_url "$candidate" 2>/dev/null); then
           [[ "$state" == success ]] || return 1
-          blocking_env_has "$environment_name" && return 1
+          trusted_blocked "$environment_name" && return 1
           printf '%s\n' "$authorized"
           return 0
         fi
-        remember_blocking_env "$environment_name"
+        deployment_finished "$state" || remember_blocker "$environment_name"
         continue
       fi
       if [[ "$vercel_publisher" != true ]]; then continue; fi
-      # With no trusted origin, a newer deployment that has no URL or is not
-      # yet successful cannot give way to an older success.
-      [[ -n "$candidate" ]] || return 1
-      [[ "$state" == success ]] || return 1
+      # With no trusted origin there is no project identity. An in-progress
+      # Vercel deployment may replace an older success, so wait for it. A
+      # finished non-success, or a success with no URL, has nothing to grade
+      # and does not stop the scan.
+      deployment_finished "$state" || return 1
+      [[ "$state" == success && -n "$candidate" ]] || continue
       authorized=$(verified_url "$candidate") || continue
       printf '%s\n' "$authorized"
       return 0
@@ -263,34 +307,57 @@ confirm_expected_head() {
 }
 
 # Actions `vars` is fixed when the job starts. The per-head origin is often
-# published only after that, while this script is still polling. In CI, read
-# the repository variable on each pass and let it replace a shared origin.
+# published only after that, while this script is still polling. The
+# variables API needs Variables: read, which GITHUB_TOKEN cannot be granted,
+# so the read uses its own token and is skipped without one.
+can_refresh_origin() {
+  [[ -n "${CI:-}" && -n "${GIBSON_PREVIEW_VARIABLES_TOKEN:-}" ]]
+}
+
+# Returns 1 when the read failed for any reason other than "not found". That
+# pass must not fall back to the startup origin, which the deployer may have
+# overridden.
+origin_read_failed=0
+per_head_origin_read=0
 refresh_trusted_origin() {
-  local full name value
-  [[ -n "${CI:-}" ]] || return 0
+  local full name value err
+  origin_read_failed=0
+  can_refresh_origin || return 0
+  [[ "$per_head_origin_read" -eq 0 ]] || return 0
   [[ -n "${SHA:-}" ]] || return 0
-  full=$(gh repo view "${REPO_ARGS[@]}" --json nameWithOwner -q .nameWithOwner 2>/dev/null) || return 0
-  [[ -n "$full" ]] || return 0
   name="VERCEL_PREVIEW_ORIGIN_${PR}_${SHA}"
   case "$name" in
     *[!A-Za-z0-9_]*) return 0 ;;
     [A-Za-z]*) ;;
     *) return 0 ;;
   esac
-  value=$(gh api "repos/${full}/actions/variables/${name}" --jq .value 2>/dev/null || true)
-  if [[ -n "$value" ]]; then
-    export VERCEL_TRUSTED_PREVIEW_ORIGIN="$value"
+  if ! ensure_workdir \
+    || ! full=$(gh repo view "${REPO_ARGS[@]}" --json nameWithOwner -q .nameWithOwner 2>/dev/null) \
+    || [[ -z "$full" ]]; then
+    origin_read_failed=1
+    return 1
   fi
+  if value=$(GH_TOKEN="$GIBSON_PREVIEW_VARIABLES_TOKEN" gh api "repos/${full}/actions/variables/${name}" --jq .value 2>"$workdir/variable.err"); then
+    if [[ -n "$value" ]]; then
+      export VERCEL_TRUSTED_PREVIEW_ORIGIN="$value"
+      per_head_origin_read=1
+    fi
+    return 0
+  fi
+  err=$(<"$workdir/variable.err")
+  [[ "$err" == *"(HTTP 404)"* ]] && return 0
+  origin_read_failed=1
+  return 1
 }
 
 if [[ "$BYPASS" -eq 1 ]]; then
   [[ -n "${VERCEL_AUTOMATION_BYPASS_SECRET:-}" ]] || die "--bypass needs VERCEL_AUTOMATION_BYPASS_SECRET"
 fi
 if [[ "$BYPASS" -eq 1 || "$PROBE" -eq 1 ]]; then
-  # Outside CI a missing origin is a configuration error. In CI the per-head
-  # variable may appear during the wait, so an empty origin is polled for.
-  # A value that is already present and malformed still fails before any request.
-  if [[ -n "${VERCEL_TRUSTED_PREVIEW_ORIGIN:-}" || -z "${CI:-}" ]]; then
+  # A missing origin is a configuration error unless the per-head variable
+  # can still appear during the wait. A value that is already present and
+  # malformed fails before any request.
+  if [[ -n "${VERCEL_TRUSTED_PREVIEW_ORIGIN:-}" ]] || ! can_refresh_origin; then
     verified_url || die "an exact HTTPS VERCEL_TRUSTED_PREVIEW_ORIGIN from the trusted CI caller is required"
   fi
 fi
@@ -305,7 +372,10 @@ deadline=$(( $(date +%s) + TIMEOUT ))
 while [[ $(date +%s) -lt $deadline ]]; do
   url=""
   if [[ "$BYPASS" -eq 1 || "$PROBE" -eq 1 ]]; then
-    refresh_trusted_origin
+    if ! refresh_trusted_origin; then
+      sleep 5
+      continue
+    fi
     if ! verified_url; then
       if [[ -n "${VERCEL_TRUSTED_PREVIEW_ORIGIN:-}" ]]; then
         die "an exact HTTPS VERCEL_TRUSTED_PREVIEW_ORIGIN from the trusted CI caller is required"
@@ -326,10 +396,10 @@ while [[ $(date +%s) -lt $deadline ]]; do
   # `vercel inspect` takes a deployment URL or id and defaults --wait to
   # three minutes, which can outlive this script's deadline. Bound the wait
   # and kill the process if the CLI ignores --timeout.
-  if [[ -z "$url" && "$PROBE" -eq 0 && "$BYPASS" -eq 0 ]] && command -v vercel >/dev/null; then
+  if [[ -z "$url" && "$PROBE" -eq 0 && "$BYPASS" -eq 0 ]] && command -v vercel >/dev/null && ensure_workdir; then
     remaining=$((deadline - $(date +%s)))
     if [[ "$remaining" -gt 0 ]]; then
-      inspect_out="${TMPDIR:-/tmp}/preview-url-inspect.$$.$RANDOM"
+      inspect_out="$workdir/inspect.out"
       : > "$inspect_out"
       vercel inspect "$SHA" --wait --timeout "${remaining}s" >"$inspect_out" 2>/dev/null &
       inspect_pid=$!
@@ -359,18 +429,18 @@ while [[ $(date +%s) -lt $deadline ]]; do
         inspected=$(cat "$inspect_out")
         url=$(awk '/https:\/\// {print $NF; exit}' <<< "$inspected")
       fi
-      if command -v rm >/dev/null 2>&1; then
-        rm -f "$inspect_out"
-      fi
+      rm -f -- "$inspect_out"
     fi
   fi
   if [[ -n "${url:-}" ]]; then
-    confirm_expected_head
     if [[ "$PROBE" -eq 1 ]]; then
       command -v curl >/dev/null 2>&1 || die "curl required for --probe"
       probe_deadline=$((SECONDS + 30))
       redirects=0
       while :; do
+        # Every request can carry the bypass credential. A check before each
+        # one narrows, but cannot close, the race with a concurrent push.
+        confirm_expected_head
         remaining=$((probe_deadline - SECONDS))
         if [[ "$remaining" -le 0 ]] || ! result=$(curl -q -s -o /dev/null -w '%{http_code}\n%{redirect_url}' --max-redirs 0 --max-time "$remaining" --globoff "$url" 2>/dev/null); then
           die "preview did not respond within 30s — do not grade an unreachable target"
@@ -406,6 +476,7 @@ while [[ $(date +%s) -lt $deadline ]]; do
         esac
       done
     fi
+    confirm_expected_head
     # Browser callers need the cookie-setting redirect. A direct readiness
     # probe uses only the bypass parameter so it can observe the actual page.
     if [[ "$BYPASS" -eq 1 ]]; then url="$url&x-vercel-set-bypass-cookie=true"; fi
@@ -415,6 +486,9 @@ while [[ $(date +%s) -lt $deadline ]]; do
   sleep 5
 done
 
+if [[ "$origin_read_failed" -eq 1 ]]; then
+  die "could not read VERCEL_PREVIEW_ORIGIN_${PR}_${SHA} — GIBSON_PREVIEW_VARIABLES_TOKEN needs Variables: read on this repository. The startup origin was not used because the deployer may have replaced it"
+fi
 if [[ "$BYPASS" -eq 1 && -z "${VERCEL_TRUSTED_PREVIEW_ORIGIN:-}" ]]; then
   die "an exact HTTPS VERCEL_TRUSTED_PREVIEW_ORIGIN from the trusted CI caller is required"
 fi
