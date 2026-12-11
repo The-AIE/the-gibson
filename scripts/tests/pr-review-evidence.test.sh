@@ -915,6 +915,26 @@ for lookalike in 'claude[bot]' 'claude-bot' 'xclaude' 'codex[bot]' 'openai-codex
   d=$(fx_new "cxu7-$lookalike"); fx_commits "$d" "$lookalike|$lookalike|true"; fx_files "$d" docs/guide.md; fx_reviews "$d" "$DEVIN_OK"
   expect "(cxu7) look-alike author $lookalike stays unresolved" "$d" identity-unresolved failure 1
 done
+# GitHub user login `cursoragent` (Cursor cloud agents; author only, vendor claude). Not the `cursor` review bot.
+CURSOR_USER=cursoragent
+d=$(fx_new cur1); fx_commits "$d" "$CURSOR_USER|$CURSOR_USER|true"; fx_files "$d" scripts/preview-url.sh; fx_reviews "$d" "$DEVIN_OK"
+expect "(cur1) GitHub-signed cursoragent login + cross-vendor APPROVE => pass" "$d" pass success 0; expect_av "(cur1)" '["claude"]'
+d=$(fx_new cur2); fx_commits "$d" "$CURSOR_USER|$CURSOR_USER|true"; fx_files "$d" scripts/preview-url.sh
+expect "(cur2) a listed cursoragent author is not itself a review: still pending" "$d" no-receipt-at-head pending 0
+d=$(fx_new cur3); fx_commits "$d" "$CURSOR_USER|$CURSOR_USER|true"; fx_files "$d" scripts/preview-url.sh; fx_reviews "$d" "$CURSOR_USER|User|APPROVED|$HEAD|1|2026-12-11T10:00:00Z"
+expect "(cur3) cursoragent has no reviewer role: its own APPROVE is not evidence" "$d" no-receipt-at-head pending 0
+d=$(fx_new cur4); fx_commits "$d" "$CURSOR_USER|$CURSOR_USER|false"; fx_files "$d" scripts/preview-url.sh; fx_reviews "$d" "$DEVIN_OK"
+expect "(cur4) unverified cursoragent login without attestation stays unresolved" "$d" identity-unresolved failure 1; expect_detail "(cur4)" "cursoragent:unverified-unattested"
+d=$(fx_new cur5); fx_commits "$d" "$CURSOR_USER|$CURSOR_USER|true"; fx_files "$d" scripts/preview-url.sh; fx_comments "$d" "$OWNER|MEMBER|-|0|9|2026-12-11T12:00:00Z|$(extreview "$HEAD" claude pass)"
+expect "(cur5) cursoragent resolves to claude: a claude reviewer is same-vendor" "$d" same-vendor-reviewer failure 1
+d=$(fx_new cur6); fx_commits "$d" "$CLAUDE_USER|$CLAUDE_USER|true" "$CODEX_USER|$CODEX_USER|false" "$OWNER|$OWNER|false" "$CURSOR_USER|$CURSOR_USER|true"; set_msg "$d" 2 "$TRAILER_GROK"; fx_files "$d" scripts/preview-url.sh; fx_reviews "$d" "$DEVIN_OK"; fx_comments "$d" "$OWNER|MEMBER|-|0|5|2026-12-10T09:00:00Z|$(attest "$HEAD" 'claude,codex')"
+expect "(cur6) #769 head shape (verified claude + cursoragent, unverified codex, grok trailer) + attestation + cross-vendor APPROVE => pass" "$d" pass success 0; expect_av "(cur6)" '["claude","codex","grok"]'
+d=$(fx_new cur7); fx_commits "$d" "$CLAUDE_USER|$CLAUDE_USER|true" "$CODEX_USER|$CODEX_USER|false" "$OWNER|$OWNER|false" "$CURSOR_USER|$CURSOR_USER|true"; set_msg "$d" 2 "$TRAILER_GROK"; fx_files "$d" scripts/preview-url.sh; fx_reviews "$d" "$DEVIN_OK"
+expect "(cur7) #769 head shape without attestation stays unresolved (unattested codex commit)" "$d" identity-unresolved failure 1; expect_detail "(cur7)" "codex:unverified-unattested"
+for lookalike in 'cursoragent[bot]' 'cursor-agent' 'cursor' 'xcursoragent'; do
+  d=$(fx_new "cur8-$lookalike"); fx_commits "$d" "$lookalike|$lookalike|true"; fx_files "$d" docs/guide.md; fx_reviews "$d" "$DEVIN_OK"
+  expect "(cur8) look-alike author $lookalike stays unresolved" "$d" identity-unresolved failure 1
+done
 d=$(fx_new og12); fx_commits "$d" "$GROK"; fx_files "$d" docs/guide.md
 for spec in 'i.roles=["author","reviewer"]' 'i.appId=null' 'i.appSlug=null' 'c.attestationVendors.push("independent")'; do
   node -e 'const c=require(process.argv[1]); const i=c.identities.find(x=>x.vendor==="independent"); eval(process.argv[2]); process.stdout.write(JSON.stringify(c))' "$CFG" "$spec" > "$ROOT/indep.json"
