@@ -10,6 +10,11 @@ and any migration note. Sync PRs (docs/18) quote the relevant entries verbatim.
 
 ## Unreleased
 
+### review-evidence: register the `cursoragent` GitHub author login
+`config/review-evidence.v1.json` now lists the GitHub user login `cursoragent` (the commit identity of Cursor cloud agents) with vendor `claude` and role `author` only, the same author-only, no-app shape as the #780 `claude`/`codex` entries (Mark authorized, 2026-12-11). Before, any head with a `cursoragent` commit failed closed as `identity-unresolved: cursoragent` before a reviewer could be considered; Gibson #769 is the current case.
+
+A GitHub-signed (`verified`) `cursoragent` commit now resolves to vendor `claude`; an unverified one still needs an owner attestation at the exact head. The schema allows one vendor per login, and Cursor cloud agents can run more than one model. `claude` is used because it is the model on the `cursoragent` commits seen so far (both #769 commits carry `Agent-Vendor: claude`) and it matches the existing #769 owner attestation (`claude,codex`), so a Claude reviewer stays same-vendor-excluded. The entry grants no reviewer role, no `appSlug`/`appId` and no attestation vendor, so `cursoragent` can never count as a reviewer. Known limit: the vendor comes from the login, not the trailer, so a verified `cursoragent` commit made by another model (for example Grok) still resolves only to `claude`; any other vendor work on the head must be named by its own commits or an owner attestation. Look-alike logins (`cursoragent[bot]`, `cursor-agent`, `cursor`) stay unresolved. Forks that take this update gain the same behaviour; remove the entry to keep `cursoragent` unresolved.
+
 ### review-evidence: register the `claude` and `codex` GitHub author logins
 `config/review-evidence.v1.json` now lists the GitHub user logins `claude` and `codex` with vendors `claude` and `codex` and role `author` only (the same author-only, no-app shape as the #779 `dependabot[bot]` and #459 `dmessing` entries; Mark authorized, 2026-12-06). These are the CLI/API author logins that appear on commits in Gibson #762 and #769, not the lane-bot or `chatgpt-codex-connector[bot]` App identities. Before, any head that included those logins failed closed as `identity-unresolved` before a reviewer could be considered.
 

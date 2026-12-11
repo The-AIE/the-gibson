@@ -110,6 +110,15 @@
       ]
     },
     {
+      "login": "cursoragent",
+      "appSlug": null,
+      "appId": null,
+      "vendor": "claude",
+      "roles": [
+        "author"
+      ]
+    },
+    {
       "login": "dependabot[bot]",
       "appSlug": null,
       "appId": null,
