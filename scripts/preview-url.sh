@@ -196,13 +196,23 @@ deployment_finished() {
   esac
 }
 
+# owner/name cannot change during a run. It is resolved once, in the main
+# shell, and reused by every pass.
+FULL=""
+resolve_repo() {
+  [[ -n "$FULL" ]] && return 0
+  FULL=$(gh repo view "${REPO_ARGS[@]}" --json nameWithOwner -q .nameWithOwner 2>/dev/null) || FULL=""
+  [[ -n "$FULL" ]]
+}
+
 # 2) deployments API for the repo
 try_deployments() {
-  local full id ids latest state vercel_publisher candidate environment_name authorized
+  local full="$FULL" id ids latest state vercel_publisher candidate environment_name authorized
   local blocking_envs="" blocking_unknown=0
-  full=$(gh repo view "${REPO_ARGS[@]}" --json nameWithOwner -q .nameWithOwner 2>/dev/null)
   [[ -n "$full" ]] || return 1
-  ids=$(gh api "repos/${full}/deployments?sha=${SHA}&per_page=10" 2>/dev/null \
+  # One page of 100, the API maximum. The trusted deployment and anything
+  # that may replace it must both be on the page that is read.
+  ids=$(gh api "repos/${full}/deployments?sha=${SHA}&per_page=100" 2>/dev/null \
     | node -e '
       let d=""; process.stdin.on("data",c=>d+=c); process.stdin.on("end",()=>{
         try {
@@ -245,6 +255,9 @@ try_deployments() {
         deployment_finished "$state" || remember_blocker "$environment_name"
         continue
       fi
+      # A deployment with no status yet has no publisher to check. It may be
+      # Vercel's replacement of an older success, so it holds this pass.
+      [[ -n "$state" ]] || return 1
       if [[ "$vercel_publisher" != true ]]; then continue; fi
       # With no trusted origin there is no project identity. An in-progress
       # Vercel deployment may replace an older success, so wait for it. A
@@ -316,11 +329,13 @@ can_refresh_origin() {
 
 # Returns 1 when the read failed for any reason other than "not found". That
 # pass must not fall back to the startup origin, which the deployer may have
-# overridden.
+# overridden. GitHub also answers 404 for a repository the token cannot see,
+# so a 404 counts as "not found" only when the same token can list this
+# repository's variables.
 origin_read_failed=0
 per_head_origin_read=0
 refresh_trusted_origin() {
-  local full name value err
+  local name value err count
   origin_read_failed=0
   can_refresh_origin || return 0
   [[ "$per_head_origin_read" -eq 0 ]] || return 0
@@ -331,13 +346,11 @@ refresh_trusted_origin() {
     [A-Za-z]*) ;;
     *) return 0 ;;
   esac
-  if ! ensure_workdir \
-    || ! full=$(gh repo view "${REPO_ARGS[@]}" --json nameWithOwner -q .nameWithOwner 2>/dev/null) \
-    || [[ -z "$full" ]]; then
+  if ! ensure_workdir || ! resolve_repo; then
     origin_read_failed=1
     return 1
   fi
-  if value=$(GH_TOKEN="$GIBSON_PREVIEW_VARIABLES_TOKEN" gh api "repos/${full}/actions/variables/${name}" --jq .value 2>"$workdir/variable.err"); then
+  if value=$(GH_TOKEN="$GIBSON_PREVIEW_VARIABLES_TOKEN" gh api "repos/${FULL}/actions/variables/${name}" --jq .value 2>"$workdir/variable.err"); then
     if [[ -n "$value" ]]; then
       export VERCEL_TRUSTED_PREVIEW_ORIGIN="$value"
       per_head_origin_read=1
@@ -345,11 +358,16 @@ refresh_trusted_origin() {
     return 0
   fi
   err=$(<"$workdir/variable.err")
-  [[ "$err" == *"(HTTP 404)"* ]] && return 0
+  if [[ "$err" == *"(HTTP 404)"* ]] \
+    && count=$(GH_TOKEN="$GIBSON_PREVIEW_VARIABLES_TOKEN" gh api "repos/${FULL}/actions/variables?per_page=1" --jq .total_count 2>/dev/null) \
+    && [[ "$count" =~ ^[0-9]+$ ]]; then
+    return 0
+  fi
   origin_read_failed=1
   return 1
 }
 
+ORIGIN_REQUIRED="an exact HTTPS VERCEL_TRUSTED_PREVIEW_ORIGIN from the trusted CI caller is required (setup: docs/13-adoption.md, Preview access)"
 if [[ "$BYPASS" -eq 1 ]]; then
   [[ -n "${VERCEL_AUTOMATION_BYPASS_SECRET:-}" ]] || die "--bypass needs VERCEL_AUTOMATION_BYPASS_SECRET"
 fi
@@ -358,7 +376,7 @@ if [[ "$BYPASS" -eq 1 || "$PROBE" -eq 1 ]]; then
   # can still appear during the wait. A value that is already present and
   # malformed fails before any request.
   if [[ -n "${VERCEL_TRUSTED_PREVIEW_ORIGIN:-}" ]] || ! can_refresh_origin; then
-    verified_url || die "an exact HTTPS VERCEL_TRUSTED_PREVIEW_ORIGIN from the trusted CI caller is required"
+    verified_url || die "$ORIGIN_REQUIRED"
   fi
 fi
 
@@ -378,7 +396,7 @@ while [[ $(date +%s) -lt $deadline ]]; do
     fi
     if ! verified_url; then
       if [[ -n "${VERCEL_TRUSTED_PREVIEW_ORIGIN:-}" ]]; then
-        die "an exact HTTPS VERCEL_TRUSTED_PREVIEW_ORIGIN from the trusted CI caller is required"
+        die "$ORIGIN_REQUIRED"
       fi
       sleep 5
       continue
@@ -390,14 +408,17 @@ while [[ $(date +%s) -lt $deadline ]]; do
     url=$(try_checks || true)
   fi
   if [[ -z "$url" ]]; then
+    resolve_repo || true
     url=$(try_deployments || true)
   fi
   # Human-readable CLI output can supply a plain lookup result only.
   # `vercel inspect` takes a deployment URL or id and defaults --wait to
   # three minutes, which can outlive this script's deadline. Bound the wait
-  # and kill the process if the CLI ignores --timeout.
+  # and kill the process if the CLI ignores --timeout. One attempt gets at
+  # most 10s, so GitHub deployments are polled again while the CLI has nothing.
   if [[ -z "$url" && "$PROBE" -eq 0 && "$BYPASS" -eq 0 ]] && command -v vercel >/dev/null && ensure_workdir; then
     remaining=$((deadline - $(date +%s)))
+    [[ "$remaining" -le 10 ]] || remaining=10
     if [[ "$remaining" -gt 0 ]]; then
       inspect_out="$workdir/inspect.out"
       : > "$inspect_out"
@@ -437,13 +458,18 @@ while [[ $(date +%s) -lt $deadline ]]; do
       command -v curl >/dev/null 2>&1 || die "curl required for --probe"
       probe_deadline=$((SECONDS + 30))
       redirects=0
+      # Redirects are followed in probe_url. The printed URL stays the
+      # verified deployment URL, not wherever the probe ended.
+      probe_url="$url"
+      probe_retry=""
       while :; do
         # Every request can carry the bypass credential. A check before each
         # one narrows, but cannot close, the race with a concurrent push.
         confirm_expected_head
         remaining=$((probe_deadline - SECONDS))
-        if [[ "$remaining" -le 0 ]] || ! result=$(curl -q -s -o /dev/null -w '%{http_code}\n%{redirect_url}' --max-redirs 0 --max-time "$remaining" --globoff "$url" 2>/dev/null); then
-          die "preview did not respond within 30s — do not grade an unreachable target"
+        if [[ "$remaining" -le 0 ]] || ! result=$(curl -q -s -o /dev/null -w '%{http_code}\n%{redirect_url}' --max-redirs 0 --max-time "$remaining" --globoff "$probe_url" 2>/dev/null); then
+          probe_retry="preview did not respond to the probe — do not grade an unreachable target"
+          break
         fi
         code=${result%%$'\n'*}
         case "$code" in
@@ -455,7 +481,7 @@ while [[ $(date +%s) -lt $deadline ]]; do
             [[ "$result" == *$'\n'* && "$redirects" -lt 5 ]] || die "preview redirect has no usable destination or exceeded the redirect limit"
             # Same-origin only. A protected redirect gets the bypass parameter
             # again; a different origin never receives it.
-            url=$(PREVIEW_FOLLOW_BYPASS="$BYPASS" node -e '
+            probe_url=$(PREVIEW_FOLLOW_BYPASS="$BYPASS" node -e '
               try {
                 const current = new URL(process.argv[1]);
                 const target = new URL(process.argv[2], current);
@@ -469,12 +495,24 @@ while [[ $(date +%s) -lt $deadline ]]; do
                 }
                 process.stdout.write(target.href);
               } catch { process.exit(1); }
-            ' "$url" "${result#*$'\n'}") || die "preview redirected outside its verified origin"
+            ' "$probe_url" "${result#*$'\n'}") || die "preview redirected outside its verified origin"
             redirects=$((redirects + 1))
+            ;;
+          5[0-9][0-9])
+            probe_retry="preview did not respond with HTTP 2xx (last HTTP $code) — do not grade an unreachable target"
+            break
             ;;
           *) die "preview did not respond with HTTP 2xx — do not grade an unreachable target" ;;
         esac
       done
+      if [[ -n "$probe_retry" ]]; then
+        # A 5xx or a transport error right after "success" is usually a cold
+        # start. Look the deployment up and probe again while the budget
+        # lasts. Nothing is printed without a 2xx.
+        if [[ $(( $(date +%s) + 5 )) -ge "$deadline" ]]; then die "$probe_retry"; fi
+        sleep 5
+        continue
+      fi
     fi
     confirm_expected_head
     # Browser callers need the cookie-setting redirect. A direct readiness
@@ -487,10 +525,10 @@ while [[ $(date +%s) -lt $deadline ]]; do
 done
 
 if [[ "$origin_read_failed" -eq 1 ]]; then
-  die "could not read VERCEL_PREVIEW_ORIGIN_${PR}_${SHA} — GIBSON_PREVIEW_VARIABLES_TOKEN needs Variables: read on this repository. The startup origin was not used because the deployer may have replaced it"
+  die "could not read VERCEL_PREVIEW_ORIGIN_${PR}_${SHA} — GIBSON_PREVIEW_VARIABLES_TOKEN needs Variables: read on this repository, and a token that cannot see the repository reads as "not found". The startup origin was not used because the deployer may have replaced it"
 fi
 if [[ "$BYPASS" -eq 1 && -z "${VERCEL_TRUSTED_PREVIEW_ORIGIN:-}" ]]; then
-  die "an exact HTTPS VERCEL_TRUSTED_PREVIEW_ORIGIN from the trusted CI caller is required"
+  die "$ORIGIN_REQUIRED"
 fi
 if [[ "$BYPASS" -eq 1 ]]; then
   die "no preview URL with a current successful deployment matching VERCEL_TRUSTED_PREVIEW_ORIGIN for PR $PR"
