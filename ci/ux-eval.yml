@@ -1,10 +1,7 @@
-# gibson-template-version: sha256:bae6731052b5b4830f0193e6beee0169d2a34df83733ca19651a33d0b9aa1faf
+# gibson-template-version: sha256:f497f64568ef8af14f3c29e60693ee010c29fde10d1134fbaebf1cb188055e38
 # Runner floor: GitHub Actions runner >= v2.329.0 (actions/checkout v7
-
 # uses Node 24; v6+ writes credentials to a runner temp file). GitHub-hosted
-
 # runners already satisfy this. GHES or older self-hosted runners fail closed
-
 # in required jobs such as gibson-gate. See docs/13 and ci/README.md.
 # The Gibson — UX evaluation against Vercel preview (docs/07)
 # Install as .github/workflows/ux-eval.yml.
@@ -100,6 +97,9 @@ jobs:
         run: |
           set -e
           echo "::add-mask::${VERCEL_AUTOMATION_BYPASS_SECRET:-__unset__}"
+          # The resolved URL carries the secret URL-encoded. Mask that form as well.
+          encoded=$(node -e 'process.stdout.write(new URLSearchParams({s:process.env.VERCEL_AUTOMATION_BYPASS_SECRET||"__unset__"}).toString().slice(2))')
+          echo "::add-mask::$encoded"
           if [ ! -x scripts/preview-url.sh ]; then
             echo "::error::scripts/preview-url.sh is not vendored, but this PR changes user-visible files. Vendor it (templates/target-repo) — a UI change cannot be graded without a preview."
             exit 1

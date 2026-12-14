@@ -1,10 +1,7 @@
-# gibson-template-version: sha256:70a33d9f3e4826ae566f62aa1860b2893b3f3fc98e6a8ae21cd49faba0d9c877
+# gibson-template-version: sha256:31a543237d76304684ddf9ecb326ee02c572cbe7a5375cb08800f0579289fc4d
 # Runner floor: GitHub Actions runner >= v2.329.0 (actions/checkout v7
-
 # uses Node 24; v6+ writes credentials to a runner temp file). GitHub-hosted
-
 # runners already satisfy this. GHES or older self-hosted runners fail closed
-
 # in required jobs such as gibson-gate. See docs/13 and ci/README.md.
 # The Gibson — security layers 2, 3 (partial), 4, 5, 8 (+ nightly full DAST)
 # Install as .github/workflows/security.yml in the target repo (docs/13, docs/08).
@@ -189,6 +186,9 @@ jobs:
         run: |
           set -e
           echo "::add-mask::${VERCEL_AUTOMATION_BYPASS_SECRET:-__unset__}"
+          # The resolved URL carries the secret URL-encoded. Mask that form as well.
+          encoded=$(node -e 'process.stdout.write(new URLSearchParams({s:process.env.VERCEL_AUTOMATION_BYPASS_SECRET||"__unset__"}).toString().slice(2))')
+          echo "::add-mask::$encoded"
           if [ ! -x scripts/preview-url.sh ]; then
             echo "::error::scripts/preview-url.sh is not vendored — DAST cannot run and a skipped DAST is not a pass (docs/08)."
             exit 1
@@ -236,6 +236,9 @@ jobs:
         run: |
           set -e
           echo "::add-mask::${VERCEL_AUTOMATION_BYPASS_SECRET:-__unset__}"
+          # The resolved URL carries the secret URL-encoded. Mask that form as well.
+          encoded=$(node -e 'process.stdout.write(new URLSearchParams({s:process.env.VERCEL_AUTOMATION_BYPASS_SECRET||"__unset__"}).toString().slice(2))')
+          echo "::add-mask::$encoded"
           if [ ! -x scripts/posture-probe.sh ]; then
             msg="posture-probe.sh not vendored — skip (adoption gap)"
             echo "::warning::${msg}"
