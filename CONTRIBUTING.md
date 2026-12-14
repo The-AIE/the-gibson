@@ -26,7 +26,15 @@ That adds a `Signed-off-by: Your Name <you@example.com>` line, certifying that y
 
 1. Fork the repository and branch from `main`.
 2. Make the change. Add or update a test for any behavior change; docs-only changes need no test.
-3. Run the checks locally before you push:
+3. Run the checks locally before you push. Workflow tests read YAML with Python 3 and PyYAML. If your Python environment needs PyYAML, create a virtual environment once and activate it in the shell that runs the checks.
+
+   ```bash
+   python3 -m venv "$HOME/.venvs/the-gibson"
+   . "$HOME/.venvs/the-gibson/bin/activate"
+   python3 -m pip install 'PyYAML==6.0.3'
+   ```
+
+   The direct sensor test, the touched tests selected by pre-push, and the full suite all use the active `python3`.
 
    ```bash
    bash scripts/prepush.sh --base origin/main      # fast convention checks on what you changed

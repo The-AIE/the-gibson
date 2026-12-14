@@ -8,6 +8,24 @@ nav_exclude: true
 The Gibson dogfoods itself: each phase ships via its own pipeline, and phase
 boundaries are working demos, not doc milestones.
 
+## Release priorities · December 2026
+
+### 1. Prove one user-visible fix from report to release
+
+Make this the demonstration for [1.0 Trustworthy Autonomy](https://github.com/The-AIE/the-gibson/milestone/2), ahead of adding more runtimes. Use a small regression an adopter can recognize. For example, in a two-thread mail fixture, a draft reply should use only the selected thread. Show the failure on the starting revision, the passing regression test on the independently reviewed commit, and the same behavior on the released version.
+
+Give the operator one readable [delivery receipt](https://github.com/The-AIE/the-gibson/issues/160) linking the report, reviewed commit, required checks, merge, released revision and observed result. Record elapsed time and every human intervention. A blocked run should identify the last verified step and the evidence still missing. Exercise the [release controls](https://github.com/The-AIE/the-gibson/issues/140) and publish the [unattended run journal](https://github.com/The-AIE/the-gibson/issues/645) for the separate [Gibson self-test](https://github.com/The-AIE/the-gibson/issues/96).
+
+### 2. Show the operator why work is waiting
+
+In [Agent Kontrol](docs/31-agent-kontrol.md), show which change is waiting, when the wait began, what evidence is missing, and which person or service can act next. Use the [review handoff](https://github.com/The-AIE/the-gibson/issues/562) as the first demonstration. An operator should be able to tell whether a reviewer is queued, reviewing an earlier commit, or waiting for a failed check, and follow the link to the underlying PR. When new evidence arrives, the view should identify the next action without asking the operator to reconstruct the timeline. The repository retains merge authority.
+
+### 3. Measure what Gibson adds to an OpenHands worker
+
+After the delivery demonstration, pilot [OpenHands](https://github.com/OpenHands/software-agent-sdk) as a worker on a small set of historical mail and conference-management issues. Run each issue twice from its pre-fix revision, once with the usual OpenHands workflow and once with Gibson's controls. Pin the worker, model, starting commit, tool access and budget across both runs. Freeze the acceptance tests before running, hide the original fix, alternate run order and have an independent evaluator score behavior without knowing which workflow produced it.
+
+Report accepted fixes and failed attempts, operator minutes, elapsed time, total cost per accepted fix including retries, and defects missed in review. Use the results to decide which controls to keep or revise and whether wider OpenHands support earns a place in Phase 5. Reuse the [registered experiment format](paper/experiment/PROTOCOL.md) and [delivery pilot measures](docs/research/product-definition-to-release/12-learning-and-delivery-pilot.md).
+
 ## Substrate first — conventions before features (2026-08-12, #190)
 
 Before the remaining phases take new feature work, the codebase itself becomes
@@ -48,8 +66,9 @@ Design docs 01–15, operator guide, memory seeds, templates, specs. ✅
 
 - **Prep (this harness):** `scripts/dogfood-prep.sh` + `playbooks/dogfood-overnight.md` +
   `memory/dogfood/` evidence home — preflight and launch contract, offline sensors green.
-- **Run (operator host):** overnight `loop.sh` still needs a machine with a runner CLI
-  and Mark's confirm; not blocked on more code in this repo.
+- **Run (operator host):** the November 3 run launched after a green preflight.
+  [Issue #645](https://github.com/The-AIE/the-gibson/issues/645) tracks the missing
+  journal. The unattended outcome remains unverified until the evidence is recorded.
 - **Parked (do not include in dogfood backlog):** live Goose path #28 / #33 / #36 and
   Mark-gated publish — operator deferred testing. Offline Goose enforce/session already
   landed (#35 / #134).

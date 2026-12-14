@@ -34,6 +34,16 @@ cp /path/to/the-gibson/ci/schema-guard.yml .github/workflows/
 cp /path/to/the-gibson/ci/retro.yml .github/workflows/
 ```
 
+## Runner floor
+
+These templates pin `actions/checkout` v7.0.1 and `actions/setup-node` v7.2.0.
+Both run on Node 24. checkout v6+ also writes credentials to a file under the
+runner temp directory. The required runner version is **>= v2.329.0**.
+GitHub-hosted `ubuntu-latest` already satisfies this. GHES or an older
+self-hosted runner will fail closed in required jobs (including `gibson-gate`),
+which blocks every PR. Check `RUNNER_VERSION` (or the Actions runner release)
+before installing.
+
 ## Check copied-template drift
 
 After copying one or more `ci/*.yml` workflows, run:
