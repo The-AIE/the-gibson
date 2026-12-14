@@ -167,9 +167,12 @@ yours to inherit or hide behind.
 
 A flaky test is a bug to find, not noise to route around. Do **not** skip it, add a
 sleep, or rerun and retry until it passes: that teaches the fleet to rerun instead of
-fix. Find the root cause and fix it. If you cannot, quarantine the suite with an issue
-link, or delete the test with a visible `Test-integrity: removed <n> for <reason>` line
-in the PR body (Law 4). Quarantine: when the target is Gibson itself, use the
+fix. Find the root cause, fix it, and record the cause in the PR body. If you cannot,
+quarantine the suite with an issue link. Deleting a test to go green is forbidden (Law 4):
+remove a test only when the test itself is wrong or obsolete, and then with a visible
+`Test-integrity: removed <n> for <reason>` line in the PR body so the reviewer sees the
+removal and the reason. The test-engineer role never deletes a failing test
+([test-engineer.md](test-engineer.md) section 4). Quarantine: when the target is Gibson itself, use the
 `QUARANTINE` block in `scripts/tests/run-all.sh`; that block covers only Gibson's own
 suites, so in any other target use the quarantine that repo's test runner or
 `AGENTS.md` documents, with the same issue link. Deletion: the local gate in step 4
@@ -182,7 +185,8 @@ node <path-to-gibson>/scripts/flaky-guard.mjs --base origin/main
 ```
 
 It reports added sleeps, skip markers and retry devices in test files. Findings are
-advisory today. A deliberate wait carries `flaky-guard: allow <reason>`.
+advisory today. A deliberate wait carries `flaky-guard: allow <reason>`; the waiver
+never covers a skip or a retry.
 
 ### 4b. Prove it before you say done (Law 8)
 
