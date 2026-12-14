@@ -28,6 +28,9 @@
  *     `### Findings` heading. Field lines are lowercase names from `fields`,
  *     plain or as nested bullets (`  - base: ...`). The first non-empty value
  *     for each name is kept, so a later prose sub-bullet does not replace it.
+ *   - `path:line` is matched by shape. An extensionless path counts when it
+ *     has a slash or starts with a capital letter (`LICENSE:12`); write a
+ *     lowercase one as `./name:line`.
  *
  * USAGE
  *   node scripts/review-findings-lint.mjs --file review.md
@@ -47,9 +50,13 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_CLASSES = resolve(HERE, "../config/review-finding-classes.v1.json");
 const VERDICT_RE = /^VERDICT:\s*(APPROVE|REQUEST_CHANGES)\s*$/;
 const LOWER_NAME_RE = /^[a-z][a-z0-9-]*$/;
-// path:line (`a.ts:10`, `docs/review-protocol.md:31`). The path must contain
-// a dot or a slash, so `n/a` and a bare word do not qualify.
-const PATH_LINE_RE = /(?:^|[\s`'"(])[A-Za-z0-9_@+-]*[./][A-Za-z0-9_./@+-]*:[0-9]+\b/;
+// path:line. The path has a dot or a slash (`a.ts:10`, `docs/LICENSE:4`,
+// `./justfile:3`), or is an extensionless name that starts with a capital
+// letter (`LICENSE:12`, `Dockerfile:10`). A lowercase bare word (`word:12`,
+// `line:12`), a clock time (`10:30`) and a host:port stay prose, so write a
+// lowercase extensionless file as `./name:line`. `n/a` has no line number.
+const PATH_LINE_RE =
+  /(?:^|[\s`'"(])(?:[A-Za-z0-9_@+-]*[./][A-Za-z0-9_./@+-]*|[A-Z][A-Za-z0-9_@+-]*):[0-9]+\b/;
 const SHA_RE = /\b[0-9a-f]{7,40}\b/gi;
 
 function help() {
@@ -88,9 +95,10 @@ function compileFieldRe(fieldNames) {
 }
 
 // The first non-empty value wins. A later sub-bullet does not replace it,
-// and an empty line does not block a later real value.
+// and an empty line does not block a later real value. Own keys only: a field
+// may be named `constructor`, which every plain object inherits.
 function assignField(fields, name, value) {
-  if (fields[name]) return;
+  if (Object.hasOwn(fields, name) && fields[name]) return;
   fields[name] = value;
 }
 
@@ -105,7 +113,9 @@ export function parseFindings(body, fieldNames) {
     const line = lines[i];
     if (/^#{1,4}\s/.test(line) || VERDICT_RE.test(line.trim())) break;
     if (/^[-*]\s+/.test(line)) {
-      cur = { line: i + 1, text: line.replace(/^[-*]\s+/, "").trim(), fields: {} };
+      // No prototype: an absent field reads as absent, whatever its name.
+      const fields = Object.create(null);
+      cur = { line: i + 1, text: line.replace(/^[-*]\s+/, "").trim(), fields };
       items.push(cur);
       const inline = fieldRe.exec(cur.text);
       if (inline) assignField(cur.fields, inline[1], inline[2]);
@@ -231,7 +241,7 @@ export function lint(body, vocab) {
     const required = def?.requires ?? [];
     for (const field of required) {
       const spec = fields[field];
-      const value = it.fields[field] || "";
+      const value = Object.hasOwn(it.fields, field) ? it.fields[field] : "";
       if (!value.length) {
         const subject = def.blocking === true && field === "trigger" ? "blocking" : kind;
         problems.push(`${where}: ${subject} finding without ${spec.missing}`);

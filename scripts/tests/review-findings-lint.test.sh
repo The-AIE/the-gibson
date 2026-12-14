@@ -7,6 +7,10 @@
 # that is a path:line or a commit SHA, rejected without either, rejected for
 # `base: n/a` and `base: -`, and accepted when the field lines are nested
 # bullets. A later prose sub-bullet does not replace a field already set.
+# A path:line needs no file extension (`LICENSE:12`, `Dockerfile:10`); a
+# lowercase bare word, a clock time and a URL with a port are not one. A
+# finding's parsed fields hold own keys only, so a required field named
+# `constructor` is reported when its line is missing.
 # Requirable fields and their report wording live in the vocabulary file.
 # A malformed vocabulary (a bad `requires` list, a duplicate or non-string
 # entry, a non-boolean `blocking`, a non-lowercase kind or class key, a
@@ -148,6 +152,15 @@ cat > "$ROOT/pre-existing-no-trigger.md" <<'EOF'
 VERDICT: APPROVE
 EOF
 
+cat > "$ROOT/pre-existing-no-trigger-no-base.md" <<'EOF'
+### Findings
+- `a.ts:10` — bare catch swallows the error; present before this diff
+  kind: pre-existing
+  class: ignored-error-return
+
+VERDICT: APPROVE
+EOF
+
 cat > "$ROOT/pre-existing-empty-base.md" <<'EOF'
 ### Findings
 - `a.ts:10` — bare catch swallows the error; present before this diff
@@ -191,6 +204,8 @@ expect "pre-existing with trigger and base evidence passes" "$ROOT/pre-existing.
 expect "pre-existing without base evidence fails" "$ROOT/pre-existing-no-base.md" 1 "pre-existing finding without base evidence"
 expect "pre-existing with an empty base line fails" "$ROOT/pre-existing-empty-base.md" 1 "pre-existing finding without base evidence"
 expect "pre-existing without trigger fails" "$ROOT/pre-existing-no-trigger.md" 1 "pre-existing finding without trigger"
+expect "pre-existing with neither line reports the missing base evidence" "$ROOT/pre-existing-no-trigger-no-base.md" 1 "pre-existing finding without base evidence"
+expect "pre-existing with neither line reports the missing trigger too" "$ROOT/pre-existing-no-trigger-no-base.md" 1 "pre-existing finding without trigger"
 expect "'none' findings list passes" "$ROOT/none.md" 0 "clean"
 expect "verdict not last fails" "$ROOT/verdict-not-last.md" 1 "not the final line"
 expect "missing verdict fails" "$ROOT/no-verdict.md" 1 "missing VERDICT"
@@ -379,6 +394,70 @@ EOF
 expect "kind naming a prototype key is unknown" "$ROOT/proto-kind.md" 1 "unknown kind 'constructor'"
 expect "class naming a prototype key is unknown" "$ROOT/proto-class.md" 1 "unknown class 'constructor'"
 
+# A finding's parsed fields hold own keys only. `constructor` is a legal
+# lowercase field name, and every object inherits a `constructor` function
+# whose length is 1: read through the prototype, a missing line looks present
+# and a supplied line is never stored.
+vocab_with "$ROOT/proto-field.json" 'v.fields.constructor={missing:"constructor line"}; v.kinds.note.requires=["constructor"]'
+vocab_with "$ROOT/proto-field-evidence.json" 'v.fields.constructor={missing:"constructor line",evidence:"path-line-or-sha"}; v.kinds.note.requires=["constructor"]'
+cat > "$ROOT/note-constructor.md" <<'EOF'
+### Findings
+- `a.ts:10` — observation
+  kind: note
+  class: style
+  constructor: a.ts:10 on the base revision
+
+VERDICT: APPROVE
+EOF
+cat > "$ROOT/note-constructor-weak.md" <<'EOF'
+### Findings
+- `a.ts:10` — observation
+  kind: note
+  class: style
+  constructor: n/a
+
+VERDICT: APPROVE
+EOF
+out=$(node "$SENSOR" --classes "$ROOT/proto-field.json" --file "$ROOT/note-no-witness.md" 2>&1); rc=$?
+if [[ "$rc" -eq 1 && "$out" == *"note finding without constructor line"* ]]; then
+  ok "a missing required field named constructor is reported"
+else
+  bad "missing constructor field (rc=$rc): $out"
+fi
+out=$(node "$SENSOR" --classes "$ROOT/proto-field-evidence.json" --file "$ROOT/note-constructor.md" 2>&1); rc=$?
+if [[ "$rc" -eq 0 && "$out" == *"clean"* ]]; then
+  ok "a supplied field named constructor is stored and checked"
+else
+  bad "supplied constructor field (rc=$rc): $out"
+fi
+out=$(node "$SENSOR" --classes "$ROOT/proto-field-evidence.json" --file "$ROOT/note-constructor-weak.md" 2>&1); rc=$?
+if [[ "$rc" -eq 1 && "$out" == *"note finding constructor line is not a path:line or commit SHA"* ]]; then
+  ok "a field named constructor is held to its evidence rule"
+else
+  bad "weak constructor field (rc=$rc): $out"
+fi
+
+# The same rule at the parser, for every Object.prototype name. A vocabulary
+# cannot declare most of them (field keys are lowercase), but parseFindings is
+# exported and takes any field list.
+cat > "$ROOT/parse-proto.mjs" <<'EOF'
+import { pathToFileURL } from "node:url";
+const { parseFindings } = await import(pathToFileURL(process.argv[2]).href);
+const names = ["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"];
+const absent = parseFindings("### Findings\n- a.ts:10 observation\n  kind: note\n", names)[0].fields;
+const body = ["### Findings", "- a.ts:10 observation", ...names.map((n) => `  ${n}: value-${n}`)].join("\n");
+const present = parseFindings(body, names)[0].fields;
+const wrong = [];
+for (const n of names) {
+  if (Object.hasOwn(absent, n) || absent[n] !== undefined) wrong.push(`absent ${n} reads as present`);
+  if (!Object.hasOwn(present, n) || present[n] !== `value-${n}`) wrong.push(`supplied ${n} is not stored`);
+}
+console.log(wrong.length ? wrong.join("; ") : "own-keys-only");
+EOF
+out=$(node "$ROOT/parse-proto.mjs" "$SENSOR" 2>&1)
+[[ "$out" == "own-keys-only" ]] && ok "parsed fields do not inherit Object.prototype names" \
+  || bad "parsed fields inherit from Object.prototype: $out"
+
 # Field lines written as nested bullets are recognised.
 cat > "$ROOT/pre-existing-nested.md" <<'EOF'
 ### Findings
@@ -496,6 +575,44 @@ expect "pre-existing base n/a fails" "$ROOT/base-na.md" 1 "base evidence is not 
 expect "pre-existing base dash fails" "$ROOT/base-dash.md" 1 "base evidence is not a path:line or commit SHA"
 expect "pre-existing base issue number fails" "$ROOT/base-issue.md" 1 "base evidence is not a path:line or commit SHA"
 expect "pre-existing base commit SHA passes" "$ROOT/base-sha.md" 0 "clean"
+
+# A path:line needs no file extension. An extensionless name counts when it
+# has a slash or starts with a capital letter. A lowercase bare word, a clock
+# time, a URL with a port, and a path with no line number are still not
+# locators.
+base_case() { # base_case <slug> <expected-rc> <base value>
+  local slug="$1" want_rc="$2" value="$3"
+  cat > "$ROOT/base-case-$slug.md" <<EOF
+### Findings
+- a.ts:10 bare catch swallows the error; present before this diff
+  kind: pre-existing
+  class: ignored-error-return
+  trigger: fetch rejects => the error is swallowed and the caller sees success
+  base: $value
+
+VERDICT: APPROVE
+EOF
+  if [[ "$want_rc" -eq 0 ]]; then
+    expect "pre-existing base '$value' passes" "$ROOT/base-case-$slug.md" 0 "clean"
+  else
+    expect "pre-existing base '$value' fails" "$ROOT/base-case-$slug.md" 1 "base evidence is not a path:line or commit SHA"
+  fi
+}
+base_case license 0 'LICENSE:12'
+base_case dockerfile 0 'Dockerfile:10 at the base commit; no changed line reaches it'
+base_case makefile 0 'Makefile:3'
+base_case quoted 0 'see `Dockerfile:10` on the base revision'
+base_case nested 0 'docs/LICENSE:4'
+base_case dot-slash 0 './justfile:3'
+base_case no-line 1 'LICENSE'
+base_case empty-line 1 'Dockerfile:'
+base_case spaced-line 1 'Dockerfile: 10'
+base_case word-line 1 'Dockerfile:ten'
+base_case bare-word 1 'word:12'
+base_case prose-label 1 'see line:12 of the old file'
+base_case clock 1 'seen at 10:30'
+base_case url 1 'https://example.com:8080'
+base_case host-port 1 'localhost:8080'
 
 # An imported lint() fails closed on a bad vocabulary instead of dropping the
 # requirement.
