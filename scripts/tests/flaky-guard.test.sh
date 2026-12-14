@@ -23,6 +23,8 @@ run() { env -u GITHUB_ACTIONS node "$SENSOR" "$@"; }
 [[ -f "$MIXED" && -f "$CLEAN" ]] && ok "fixtures present" || bad "missing fixtures under $FX"
 
 run --help >/dev/null 2>&1 && ok "--help exits 0" || bad "--help failed"
+help=$(run --help 2>&1)
+[[ "$help" == *"WHAT IT DOES"* && "$help" == *"WHY / RISKS"* && "$help" == *"USAGE"* && "$help" == *"EXIT"* ]] && ok "--help is Ask-Contract style (what / why / risks / usage / exit)" || bad "--help is not Ask-Contract style: $help"
 
 # --- report-only: findings never fail the run
 out=$(run --diff "$MIXED" 2>&1); rc=$?
@@ -118,6 +120,73 @@ node -e '
 ' "$(run --diff "$LOOPS" --format json 2>&1)" && ok "until/while loops around pytest, vitest, jest and npm test are caught; a number inside the timer callback is not a delay; a delay after a block comment is" || bad "loop/timer findings differ"
 run --diff "$LOOPS" --strict >/dev/null 2>&1; rc=$?
 [[ $rc -eq 1 ]] && ok "--strict fails on the rerun loops" || bad "strict rc=$rc"
+
+# --- review round 3 (#761): recall gaps, waiver scope, hostile input
+REVIEW="$FX/review.diff"
+node -e '
+  const j = JSON.parse(process.argv[1]);
+  const got = j.findings.map((f) => `${f.path}:${f.line}:${f.id}`).sort();
+  const want = [
+    "tests/retry.test.ts:1:retry", "tests/retry.test.ts:2:retry", "tests/retry.test.ts:3:retry", "tests/retry.test.ts:4:retry",
+    "tests/skip.test.ts:1:skip", "tests/skip.test.ts:2:skip", "tests/skip.test.ts:3:skip", "tests/skip.test.ts:4:skip",
+    "tests/sleep.test.js:1:sleep", "tests/sleep.test.js:5:sleep", "tests/sleep.test.js:6:sleep", "tests/sleep.test.js:7:sleep",
+    "tests/sleep.test.js:8:sleep", "tests/sleep.test.js:9:sleep",
+    "tests/test_async.py:1:sleep", "tests/test_async.py:2:sleep", "tests/it.rs:1:sleep",
+    "tests/waive.test.js:4:skip", "tests/waive.test.js:5:retry",
+    "package.json:1:retry", "pytest.ini:1:retry", ".github/workflows/ci.yml:1:retry", ".mocharc.json:1:retry", "vite.config.ts:1:retry",
+  ].sort();
+  if (JSON.stringify(got) !== JSON.stringify(want)) { console.error("got", got); process.exit(1); }
+  if (j.waived !== 1) { console.error("waived", j.waived); process.exit(2); }
+' "$(run --diff "$REVIEW" --format json 2>&1)" && ok "review.diff: conditional/Vitest/Mocha/Cypress retries, skipIf/this.skip/pending, multi-line and commented timers, asyncio/bare/Rust sleeps, runner manifests; zero delay, retries: 0, skip: false and pip --retries stay clean; a waiver in context covers an edited wait and never a skip or retry" || bad "review.diff findings differ"
+
+# CRLF input (a diff saved on Windows) must scan the same lines
+awk '{ printf "%s\r\n", $0 }' "$MIXED" >"$TMP/crlf.diff"
+out=$(run --diff "$TMP/crlf.diff" 2>&1)
+[[ "$out" == *"9 finding(s) in 6 test file(s), 1 waived"* ]] && ok "a CRLF diff gives the same findings" || bad "CRLF diff: $out"
+
+# --format json under Actions: stdout is one JSON document, annotations go to stderr
+GITHUB_ACTIONS=true node "$SENSOR" --diff "$MIXED" --format json >"$TMP/gha.out" 2>"$TMP/gha.err"
+node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$TMP/gha.out" 2>/dev/null && grep -q '^::warning file=web/app.test.ts,line=5,' "$TMP/gha.err" \
+  && ok "json stdout stays valid JSON under Actions; annotations are on stderr" || bad "json under Actions: $(head -c 200 "$TMP/gha.out") / $(head -c 200 "$TMP/gha.err")"
+
+# a large report read through a pipe arrives whole
+{
+  printf 'diff --git a/tests/big.test.js b/tests/big.test.js\n--- a/tests/big.test.js\n+++ b/tests/big.test.js\n@@ -0,0 +1,20000 @@\n'
+  awk -v line="$(sed -n 5p "$MIXED")" 'BEGIN { for (i = 0; i < 20000; i++) print line }'
+} >"$TMP/big.diff"
+big=$(run --diff "$TMP/big.diff" --format json | node -e 'let s = ""; process.stdin.on("data", (c) => (s += c)).on("end", () => { try { console.log(JSON.parse(s).findings.length); } catch { console.log("truncated at " + s.length); } });')
+[[ "$big" == "20000" ]] && ok "a 20000-finding json report survives a pipe intact" || bad "piped json report: $big"
+
+# git mode: a ref that looks like an option is refused, never handed to git
+(cd "$R" && env -u GITHUB_ACTIONS node "$REPO_ROOT/$SENSOR" --base "--output=$TMP/leak" --head work >/dev/null 2>&1); rc=$?
+[[ $rc -eq 2 && -z "$(ls "$TMP" | grep '^leak' || true)" ]] && ok "--base starting with '-' exits 2 and writes nothing" || bad "option-shaped --base rc=$rc: $(ls "$TMP")"
+(cd "$R" && env -u GITHUB_ACTIONS GIBSON_PR_BASE="--output=$TMP/leak2" node "$REPO_ROOT/$SENSOR" --head work >/dev/null 2>&1); rc=$?
+[[ $rc -eq 2 && -z "$(ls "$TMP" | grep '^leak2' || true)" ]] && ok "GIBSON_PR_BASE starting with '-' exits 2 and writes nothing" || bad "option-shaped GIBSON_PR_BASE rc=$rc"
+
+# git mode: repo diff config (external diff, noprefix, relative) does not blind the scan
+git_in config diff.external true
+git_in config diff.noprefix true
+git_in config diff.relative true
+out=$(cd "$R/tests" && env -u GITHUB_ACTIONS node "$REPO_ROOT/$SENSOR" --base main --head work --format json 2>&1); rc=$?
+node -e '
+  const f = JSON.parse(process.argv[1]).findings;
+  if (f.length !== 1 || f[0].path !== "tests/old.test.sh" || f[0].line !== 3) { console.error(f); process.exit(1); }
+' "$out" 2>/dev/null && ok "diff.external / diff.noprefix / diff.relative in repo config do not change the findings" || bad "porcelain config changed the scan (rc=$rc): $out"
+git_in config --unset diff.external; git_in config --unset diff.noprefix; git_in config --unset diff.relative
+
+# git mode: a waiver already in base still covers the wait edited under it; a deleted test file is not read
+printf '// flaky-guard: allow waits for upstream debounce\nawait sleep(2500);\n' >"$R/tests/w.test.js"
+printf 'sleep 1\n' >"$R/tests/gone.test.sh"
+git_in add -A && git_in commit -q -m waived-base
+git_in checkout -q -b work2
+printf '// flaky-guard: allow waits for upstream debounce\nawait sleep(3000);\n' >"$R/tests/w.test.js"
+git_in rm -q tests/gone.test.sh
+git_in add -A && git_in commit -q -m edit-under-waiver
+out=$(cd "$R" && env -u GITHUB_ACTIONS node "$REPO_ROOT/$SENSOR" --base work --head work2 --format json 2>&1); rc=$?
+node -e '
+  const j = JSON.parse(process.argv[1]);
+  if (j.findings.length !== 0 || j.waived !== 1) { console.error(j); process.exit(1); }
+' "$out" 2>/dev/null && ok "git mode: editing a wait under an unchanged waiver stays waived" || bad "context waiver not honored (rc=$rc): $out"
 
 # --- mutation: knock out the skip patterns; the exact-finding check must go red
 sed 's/(it|test|describe|context|suite)/(NEVER)/' "$SENSOR" >"$TMP/mutant.mjs"
