@@ -14,8 +14,9 @@ WHAT IT DOES
   unknown-flag probe, the recipe playbook-sha256 pins, `bash -n` on changed
   shell scripts, the Agent-Vendor walk over BASE..HEAD (every non-lane-bot
   commit needs one known Agent-Vendor trailer under an email GitHub maps to a
-  login — FAIL on a declared lane, WARN/report-only on an undeclared checkout,
-  where an owner commit resolves through independent review; SKIPPED with zero
+  login — FAIL for explicit unknown-vendor findings on any checkout and for
+  all findings on declared lanes. Other undeclared findings only warn, so an
+  owner commit without a trailer can use independent review. SKIPPED with zero
   gh calls when origin is not the GH_HOST repository, since review-evidence is
   GitHub-only), the collision guards of scripts/scope-recheck.mjs (#568: changed
   files vs the PR's Claim scope, a changed file in a lower-numbered live claim,

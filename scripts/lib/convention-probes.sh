@@ -92,10 +92,9 @@ cp_recipe_hash_all() {
 # HEAD unresolvable, lib missing), 4 skipped (origin is not the GH_HOST
 # repository: review-evidence is GitHub-only, zero gh calls), 1 findings on a DECLARED lane
 # (worktree-scoped gibson.agentVendor with extensions.worktreeConfig on, as the
-# hooks read it: every commit there must carry the trailer), and 3
-# findings on an undeclared checkout — report only, because an owner commit on
-# the owner's own branch resolves through independent review instead; loop.sh
-# is where the same findings block, since a lane handoff has no such review yet.
+# hooks read it: every commit there must carry the trailer) or an explicit
+# unknown-vendor finding on any checkout. Other undeclared findings return 3
+# (report only). An owner commit with no trailer may use independent review.
 cp_agent_vendor_walk() {
   local base="${1:-origin/main}" lib mb head out rc
   command -v git >/dev/null 2>&1 || return 2
@@ -124,6 +123,12 @@ cp_agent_vendor_walk() {
   [[ "$rc" -eq 0 ]] || { echo "cannot walk $mb..$head"; return 2; }
   [[ -n "$out" ]] || return 0
   printf '%s\n' "$out"
+  # An unsupported vendor label prevents the independent reviewer from
+  # excluding the author. Do not advise relabelling another agent’s work.
+  if grep -Eq '^[0-9a-f]+ unknown-vendor:' <<<"$out"; then
+    echo "fix: verify the authoring vendor before push. Never substitute the committer for the author."
+    return 1
+  fi
   echo "fix: $(agent_vendor_fix_hint)"
   # Declared means worktree scope with extensions.worktreeConfig on, exactly as
   # the hooks read it; a --local-only value is not a declaration.

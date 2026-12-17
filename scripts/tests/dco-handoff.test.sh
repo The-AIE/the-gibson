@@ -668,6 +668,22 @@ why=$(AGENT_VENDOR_TABLE_FALLBACK="$GIBSON/config/review-evidence.v1.json" agent
 [[ -z "$why" ]] && ok "no table at the base + harness fallback → resolves from the harness's table" || bad "fallback reason was '$why'"
 why=$(AGENT_VENDOR_TABLE_FALLBACK="$ROOT/does-not-exist.json" agent_vendor_commit_problem "$REPO" "$(head_sha)" notable)
 [[ "$why" == "identity-table-unreadable:aie-agent-lanes-grok[bot]" ]] && ok "an unreadable fallback is still fail closed" || bad "bad-fallback reason was '$why'"
+# A supported tip must not hide an earlier unsupported authoring vendor.
+# Mixed with a missing trailer, only the missing one has an owner fallback.
+setup_repo unknown-vendor
+SHA=$(head_sha)
+git -C "$REPO" checkout -q "$BRANCH"
+echo missing >> "$REPO/README.md"
+work_commit "$LANE_EMAIL" -m "owner commit"
+echo supported >> "$REPO/README.md"
+work_commit "$LANE_EMAIL" -m "later work" -m "Agent-Vendor: codex"
+out=$(cd "$REPO" && cp_agent_vendor_walk main); rc=$?
+if [[ "$rc" -eq 1 && "$out" == *"$SHA unknown-vendor:bogus"* && "$out" == *"verify the authoring vendor"* && "$out" != *"report only"* ]]; then
+  ok "cp_agent_vendor_walk: explicit unknown vendor in an undeclared range blocks prepush"
+else
+  bad "probe unknown vendor rc=$rc: $out"
+fi
+
 # Probe: run from inside the lane branch, undeclared → 3 (report only), declared → 1, fixed → 0, bad base → 2.
 setup_repo unvendored
 SHA=$(head_sha)
