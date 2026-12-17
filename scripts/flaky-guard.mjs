@@ -157,10 +157,15 @@ export const PATTERNS = [
 
 const WAIVER = /flaky-guard:\s*allow(\s+(\S[^\n]*))?/;
 
-const CODE_EXT = /\.(mjs|cjs|js|jsx|ts|tsx|py|rb|go|java|kt|rs|sh|bash|zsh)$/;
-const NOT_TEST_CODE = /(^|\/)(fixtures|__fixtures__|__snapshots__)\//;
+// These three lists feed both the path tests below and testPathspecs(), so the
+// two cannot drift apart. Entries are plain names: no regex or glob characters.
+const CODE_EXTS = ["mjs", "cjs", "js", "jsx", "ts", "tsx", "py", "rb", "go", "java", "kt", "rs", "sh", "bash", "zsh"];
+const NOT_TEST_DIRS = ["fixtures", "__fixtures__", "__snapshots__"];
+const TEST_DIRS = ["test", "tests", "__tests__", "e2e", "spec"];
+const CODE_EXT = new RegExp(`\\.(${CODE_EXTS.join("|")})$`);
+const NOT_TEST_CODE = new RegExp(`(^|/)(${NOT_TEST_DIRS.join("|")})/`);
 const TEST_PATH = [
-  /(^|\/)(tests?|__tests__|e2e|spec)\//,
+  new RegExp(`(^|/)(${TEST_DIRS.join("|")})/`),
   /\.(test|spec)\.[^/]+$/,
   /(^|\/)test_[^/]+\.py$/,
   /_test\.(go|py|rb)$/,
@@ -179,6 +184,29 @@ export function fileKind(path) {
 
 export function isTestFile(path) {
   return fileKind(path) === "test";
+}
+
+/**
+ * Git pathspecs for the paths fileKind() accepts, so git never emits (and this
+ * script never buffers) the diff of any other file. The set must not be
+ * narrower than fileKind(): a path missed here is a test file that goes
+ * unscanned. It is wider only where a glob `*` also matches an empty name
+ * (`jest.config.`), and scan() still filters by fileKind(). `top` anchors at
+ * the repo root whatever the cwd; `glob` makes `**` span directories and keeps
+ * `*` inside one name. Case is exact, as in the regular expressions.
+ */
+export function testPathspecs() {
+  const any = (names) => names.map((n) => `:(top,glob)**/${n}`);
+  // Test code: a code extension AND a test directory, `.test.` / `.spec.` in the name, or a Python / Go / Ruby test name.
+  const stems = [...TEST_DIRS.map((d) => `${d}/**/*`), "*.test", "*.test.*", "*.spec", "*.spec.*"];
+  return [
+    ...any(CODE_EXTS.flatMap((ext) => stems.map((stem) => `${stem}.${ext}`))),
+    ...any(["test_*.py", "*_test.go", "*_test.py", "*_test.rb"]),
+    // TEST_CONFIG, then RUNNER_MANIFEST.
+    ...any(["playwright.config.*", "jest.config.*", "vitest.config.*", "vite.config.*", "cypress.config.*", ".mocharc", ".mocharc.*"]),
+    ...any(["package.json", "pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini", ".github/workflows/*.yml", ".github/workflows/*.yaml"]),
+    ...NOT_TEST_DIRS.map((d) => `:(top,exclude,glob)**/${d}/**`),
+  ];
 }
 
 /**
@@ -334,14 +362,21 @@ function readDiff(o) {
     // Plumbing-safe: user or repo diff config (external diff, textconv, relative,
     // prefixes) must not change the format this parser reads. Deleted files have
     // no added lines, so git is not asked for them. One context line carries a
-    // waiver comment that already sits above an edited wait.
-    const args = ["-c", "core.quotePath=false", "diff", "-U1", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=d", "--end-of-options", `${o.base}...${o.head}`, "--"];
+    // waiver comment that already sits above an edited wait. The pathspecs keep
+    // every other file out of the buffer; the GIT_*_PATHSPECS variables would
+    // change what they match (literal: nothing; icase: a wider exclude).
+    const env = { ...process.env };
+    for (const k of ["LITERAL", "GLOB", "NOGLOB", "ICASE"]) delete env[`GIT_${k}_PATHSPECS`];
+    const args = ["-c", "core.quotePath=false", "diff", "-U1", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=d", "--end-of-options", `${o.base}...${o.head}`, "--", ...testPathspecs()];
     return execFileSync("git", args, {
       encoding: "utf8",
+      env,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: GIT_MAX_BUFFER,
     });
   } catch (e) {
+    // Fail closed: a diff too large to read whole is not scanned in part.
+    if (e.code === "ENOBUFS") return dieUsage(`git diff ${o.base}...${o.head}: the diff of test files and runner config is over ${GIT_MAX_BUFFER / 1024 / 1024} MB, too large to scan`);
     return dieUsage(`git diff ${o.base}...${o.head} failed: ${String(e.message).split("\n")[0]}`);
   }
 }

@@ -188,6 +188,88 @@ node -e '
   if (j.findings.length !== 0 || j.waived !== 1) { console.error(j); process.exit(1); }
 ' "$out" 2>/dev/null && ok "git mode: editing a wait under an unchanged waiver stays waived" || bad "context waiver not honored (rc=$rc): $out"
 
+# --- git mode: pathspecs (#761). git must emit every path fileKind() accepts and little else.
+# The commit is built in the index, so odd names and case pairs work on any filesystem.
+P="$TMP/ps"
+git init -q "$P"
+cat >"$TMP/pathspec-eq.mjs" <<'JS'
+import { execFileSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const [repo, sensor] = process.argv.slice(2);
+const { fileKind, testPathspecs } = await import(pathToFileURL(sensor));
+const git = (args, input) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: repo, encoding: "utf8", input }).trim();
+const paths = [
+  ...["mjs", "cjs", "js", "jsx", "ts", "tsx", "py", "rb", "go", "java", "kt", "rs", "sh", "bash", "zsh"].map((e) => `tests/ext.${e}`),
+  "test/a.go", "src/deep/__tests__/x/y.tsx", "e2e/.js", "spec/a.rb", "web/app.test.ts", "web/app.spec.x.y.mjs", ".test.sh",
+  "-dash.test.js", "--output=x.test.js", ":(top)colon.test.js", "sp ace/tests/a b.sh", "tests/[x]/a*b?.test.cjs", "tests/Fixtures/c.test.js",
+  "pkg/test_x.py", "pkg/x_test.go", "a_test.rb", "_test.py", "sub/jest.config.ts", "vite.config.js", "playwright.config.ts",
+  "vitest.config.mts", "cypress.config.cjs", ".mocharc", "x/.mocharc.json", "package.json", "a/b/tox.ini", "pyproject.toml",
+  "pytest.ini", "setup.cfg", ".github/workflows/ci.yml", "sub/.github/workflows/x.yaml",
+  // rejected by fileKind()
+  "src/app.ts", "Tests/b.js", "tests/A.JS", "tests/notes.md", "tests/fixtures/d.test.js", "a/__snapshots__/package.json",
+  "__fixtures__/jest.config.js", "testing/a.js", "mytests/a.js", "a.test", "x.testing.js", "contest_x.py", "Package.json",
+  "jest.config", ".github/workflows/sub/ci.yml", ".github/ci.yml", "vendor/big.lock",
+  // rejected, yet matched by a glob whose `*` is empty: the whole of the extra width
+  "jest.config.", "test_.py",
+];
+const empty = git(["hash-object", "-t", "tree", "-w", "--stdin"], "");
+const blob = git(["hash-object", "-w", "--stdin"], "sleep 5 --reruns 2\n");
+for (const p of paths) git(["update-index", "--add", "--cacheinfo", `100644,${blob},${p}`]);
+const base = git(["commit-tree", "-m", "base", empty]);
+const head = git(["commit-tree", "-m", "head", "-p", base, git(["write-tree"])]);
+const want = paths.filter((p) => fileKind(p) !== null).sort();
+const emitted = git(["diff", "--name-only", "-z", `${base}...${head}`, "--", ...testPathspecs()]).split("\0").filter(Boolean);
+const missed = want.filter((p) => !emitted.includes(p));
+const extra = emitted.filter((p) => !want.includes(p)).sort();
+const fail = (msg, v) => { console.error(msg, v); process.exit(1); };
+// The sensor itself, from a subdirectory, under each pathspec variable a caller might have exported.
+mkdirSync(`${repo}/sub`);
+for (const k of ["GIT_LITERAL_PATHSPECS", "GIT_ICASE_PATHSPECS"]) {
+  const env = { ...process.env, [k]: "1" };
+  delete env.GITHUB_ACTIONS;
+  const found = [...new Set(JSON.parse(execFileSync("node", [sensor, "--base", base, "--head", head, "--format", "json"], { cwd: `${repo}/sub`, encoding: "utf8", env })).findings.map((f) => f.path))].sort();
+  if (JSON.stringify(found) !== JSON.stringify(want)) fail(`sensor findings differ from fileKind() under ${k}:`, found.filter((p) => !want.includes(p)).concat(want.filter((p) => !found.includes(p))));
+}
+if (want.length !== 46) fail("fileKind() accepted", want.length);
+if (missed.length) fail("accepted by fileKind() but not emitted by git:", missed);
+if (JSON.stringify(extra) !== JSON.stringify(["jest.config.", "test_.py"])) fail("pathspecs wider than expected:", extra);
+JS
+node "$TMP/pathspec-eq.mjs" "$P" "$REPO_ROOT/$SENSOR" >"$TMP/eq.out" 2>&1 && ok "pathspecs emit every path fileKind() accepts (46 of 65 odd paths), two extra, from a subdirectory and under GIT_LITERAL_PATHSPECS or GIT_ICASE_PATHSPECS" || bad "pathspec equivalence: $(cat "$TMP/eq.out")"
+
+# renames: the new path decides. Into a test path is all added lines; out of one is not read.
+N="$TMP/ren"
+mkdir -p "$N/tests" "$N/src"
+git_n() { git -C "$N" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+git init -q "$N"
+awk 'BEGIN { for (i = 0; i < 40; i++) print "const v" i " = " i ";"; print "await sleep(500);" }' >"$N/src/helper.js"
+cp "$N/src/helper.js" "$N/tests/leaving.test.js"
+git_n add -A && git_n commit -q -m base && git_n branch -q base
+git_n mv src/helper.js tests/arriving.test.js && git_n mv tests/leaving.test.js src/left.js
+git_n config diff.renames true
+git_n commit -q -m renames
+out=$(cd "$N" && env -u GITHUB_ACTIONS node "$REPO_ROOT/$SENSOR" --base base --head HEAD --format json 2>&1); rc=$?
+node -e '
+  const f = JSON.parse(process.argv[1]).findings;
+  if (f.length !== 1 || f[0].path !== "tests/arriving.test.js" || f[0].line !== 41) { console.error(f); process.exit(1); }
+' "$out" 2>/dev/null && ok "a file renamed into a test path is scanned whole; one renamed out of a test path is not read" || bad "rename handling (rc=$rc): $out"
+
+# a huge diff of other files is never buffered (the 32 MB buffer is cut to 64 KB to keep this fast)
+sed 's/^const GIT_MAX_BUFFER = .*/const GIT_MAX_BUFFER = 64 * 1024;/' "$SENSOR" >"$TMP/smallbuf.mjs"
+B="$TMP/bigdiff"
+mkdir -p "$B/vendor" "$B/tests"
+git_b() { git -C "$B" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+git init -q "$B"
+git_b commit -q --allow-empty -m base && git_b branch -q base
+awk 'BEGIN { for (i = 0; i < 12000; i++) print "vendored line " i " sleep 5" }' >"$B/vendor/big.lock"
+git_b add -A && git_b commit -q -m vendored
+out=$(cd "$B" && env -u GITHUB_ACTIONS node "$TMP/smallbuf.mjs" --base base --head HEAD 2>&1); rc=$?
+[[ $rc -eq 0 && "$out" == *"0 finding(s) in 0 test file(s)"* ]] && ok "a non-test diff larger than the buffer is nothing to scan, not exit 2" || bad "big non-test diff rc=$rc: $out"
+awk 'BEGIN { for (i = 0; i < 12000; i++) print "const generated" i " = " i ";" }' >"$B/tests/huge.test.js"
+git_b add -A && git_b commit -q -m huge-test
+out=$(cd "$B" && env -u GITHUB_ACTIONS node "$TMP/smallbuf.mjs" --base base --head HEAD 2>&1); rc=$?
+[[ $rc -eq 2 && "$out" == *"too large to scan"* ]] && ok "a test-file diff larger than the buffer still fails closed (exit 2) and says why" || bad "oversized test diff rc=$rc: $out"
+
 # --- mutation: knock out the skip patterns; the exact-finding check must go red
 sed 's/(it|test|describe|context|suite)/(NEVER)/' "$SENSOR" >"$TMP/mutant.mjs"
 mj=$(env -u GITHUB_ACTIONS node "$TMP/mutant.mjs" --diff "$MIXED" --format json 2>&1)
