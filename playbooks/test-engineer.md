@@ -95,7 +95,14 @@ failing assertion to go green is a contract violation.
 
 ### 4. Flakes
 
-Quarantine within 24h, file as harness lesson (doc 09). Do not ignore.
+Find the root cause and record it in the PR body. Never skip a flaky test, add a sleep,
+or retry until it passes. If the cause stays unknown, quarantine within 24h with an issue
+link and file a harness lesson (doc 09). Do not ignore. This role does not delete a
+failing test, flaky or not (`AGENTS.md` role table; section 3 above): if the test itself
+is wrong or obsolete, say so with evidence and hand the removal to the builder
+([builder.md](builder.md) step 4a). `scripts/flaky-guard.mjs` reports added sleeps, skip
+markers and retry devices in a diff; findings are advisory today. Its waiver covers a
+deliberate wait only, never a skip or a retry.
 
 ### 5. Gate out
 

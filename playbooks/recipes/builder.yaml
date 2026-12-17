@@ -1,7 +1,7 @@
 # Gibson builder role — Goose recipe mirror
 # Source of truth: playbooks/builder.md — do not fork doctrine text here.
 # playbook: playbooks/builder.md
-# playbook-sha256: 10e69309b92b8421170faa4006543f9fefcf4ff10e17f8fcbd94ff715eb7469d
+# playbook-sha256: f8714caa44651a9a7e8efd32388eda3c89faab89f5258f134daf478eea3029dd
 #
 # Goose schema version (version field below) is the official Recipe type
 # version for Goose v1.45.0 (1.0.0). That is distinct from Gibson recipe
