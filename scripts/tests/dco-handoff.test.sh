@@ -670,15 +670,21 @@ why=$(AGENT_VENDOR_TABLE_FALLBACK="$ROOT/does-not-exist.json" agent_vendor_commi
 [[ "$why" == "identity-table-unreadable:aie-agent-lanes-grok[bot]" ]] && ok "an unreadable fallback is still fail closed" || bad "bad-fallback reason was '$why'"
 # A supported tip must not hide an earlier unsupported authoring vendor.
 # Mixed with a missing trailer, only the missing one has an owner fallback.
-setup_repo unknown-vendor
-SHA=$(head_sha)
+setup_repo unvendored
 git -C "$REPO" checkout -q "$BRANCH"
-echo missing >> "$REPO/README.md"
-work_commit "$LANE_EMAIL" -m "owner commit"
+# run_probe retains only the last eight lines, and the walk is newest first.
+for i in 2 3 4 5 6 7 8; do
+  echo "missing $i" >> "$REPO/README.md"
+  work_commit "$LANE_EMAIL" -m "owner commit $i"
+done
+echo unsupported >> "$REPO/README.md"
+work_commit "$LANE_EMAIL" -m "agent work" -m "Agent-Vendor: bogus"
+SHA=$(head_sha)
 echo supported >> "$REPO/README.md"
 work_commit "$LANE_EMAIL" -m "later work" -m "Agent-Vendor: codex"
 out=$(cd "$REPO" && cp_agent_vendor_walk main); rc=$?
-if [[ "$rc" -eq 1 && "$out" == *"$SHA unknown-vendor:bogus"* && "$out" == *"verify the authoring vendor"* && "$out" != *"report only"* ]]; then
+summary=$(tail -n 8 <<<"$out")
+if [[ "$rc" -eq 1 && "$summary" == *"$SHA unknown-vendor:bogus"* && "$summary" == *"verify the authoring vendor"* && "$out" != *"report only"* ]]; then
   ok "cp_agent_vendor_walk: explicit unknown vendor in an undeclared range blocks prepush"
 else
   bad "probe unknown vendor rc=$rc: $out"

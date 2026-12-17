@@ -125,8 +125,10 @@ cp_agent_vendor_walk() {
   printf '%s\n' "$out"
   # An unsupported vendor label prevents the independent reviewer from
   # excluding the author. Do not advise relabelling another agent’s work.
-  if grep -Eq '^[0-9a-f]+ unknown-vendor:' <<<"$out"; then
-    echo "fix: verify the authoring vendor before push. Never substitute the committer for the author."
+  # Repeat one blocking finding in the hint because prepush tails the output.
+  local blocker
+  if blocker=$(grep -Em1 '^[0-9a-f]+ unknown-vendor:' <<<"$out"); then
+    echo "fix: verify the authoring vendor for $blocker before push. Never substitute the committer for the author."
     return 1
   fi
   echo "fix: $(agent_vendor_fix_hint)"
