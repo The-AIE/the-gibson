@@ -1,4 +1,4 @@
-# gibson-template-version: sha256:68966c67526ef7149a4b0a715f4e68b4c2748064cee1503ba2e96705259c0539
+# gibson-template-version: sha256:f497f64568ef8af14f3c29e60693ee010c29fde10d1134fbaebf1cb188055e38
 # Runner floor: GitHub Actions runner >= v2.329.0 (actions/checkout v7
 # uses Node 24; v6+ writes credentials to a runner temp file). GitHub-hosted
 # runners already satisfy this. GHES or older self-hosted runners fail closed
@@ -90,9 +90,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          GIBSON_EXPECTED_PREVIEW_SHA: ${{ github.event.pull_request.head.sha }}
+          VERCEL_TRUSTED_PREVIEW_ORIGIN: ${{ vars[format('VERCEL_PREVIEW_ORIGIN_{0}_{1}', github.event.pull_request.number, github.event.pull_request.head.sha)] || vars.VERCEL_TRUSTED_PREVIEW_ORIGIN }}
+          # Optional: Variables: read on this repo, so a per-head origin published during the wait is used. GITHUB_TOKEN cannot read variables.
+          GIBSON_PREVIEW_VARIABLES_TOKEN: ${{ secrets.GIBSON_PREVIEW_VARIABLES_TOKEN }}
         run: |
           set -e
           echo "::add-mask::${VERCEL_AUTOMATION_BYPASS_SECRET:-__unset__}"
+          # The resolved URL carries the secret URL-encoded. Mask that form as well.
+          encoded=$(node -e 'process.stdout.write(new URLSearchParams({s:process.env.VERCEL_AUTOMATION_BYPASS_SECRET||"__unset__"}).toString().slice(2))')
+          echo "::add-mask::$encoded"
           if [ ! -x scripts/preview-url.sh ]; then
             echo "::error::scripts/preview-url.sh is not vendored, but this PR changes user-visible files. Vendor it (templates/target-repo) — a UI change cannot be graded without a preview."
             exit 1
