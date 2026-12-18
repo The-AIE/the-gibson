@@ -520,7 +520,11 @@ const QUERY_ISSUES = `query BacklogOpenIssues($owner: String!, $name: String!, $
 
 const QUERY_ISSUE = `query BacklogIssue($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    issue(number: $number) { number state }
+    issueOrPullRequest(number: $number) {
+      __typename
+      ... on Issue { number state }
+      ... on PullRequest { number state }
+    }
   }
 }`;
 
@@ -1147,7 +1151,7 @@ export async function loadFromGraphql({
             : result.incompleteReason;
       return incompleteResult(reason, { rows, citedMap });
     }
-    const issue = result.data && result.data.repository && result.data.repository.issue;
+    const issue = result.data && result.data.repository && result.data.repository.issueOrPullRequest;
     citedMap[String(n)] =
       issue == null ? null : { number: issue.number || n, state: issue.state || "OPEN" };
   }
