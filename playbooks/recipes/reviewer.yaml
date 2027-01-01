@@ -1,7 +1,7 @@
 # Gibson reviewer role — Goose recipe mirror
 # Source of truth: playbooks/reviewer.md — do not fork doctrine text here.
 # playbook: playbooks/reviewer.md
-# playbook-sha256: 842767e76d335fbe93e3e064f39103394bba3c38eaa2912b6f8a553a9d68b26c
+# playbook-sha256: 77942e5f06cfd5cc6cd900d923d52f0f91c589fd26cbb454d29cfdfe713d9df0
 #
 # Goose schema version (version field below) is the official Recipe type
 # version for Goose v1.45.0 (1.0.0). That is distinct from Gibson recipe
