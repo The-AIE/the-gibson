@@ -10,6 +10,12 @@ and any migration note. Sync PRs (docs/18) quote the relevant entries verbatim.
 
 ## Unreleased
 
+### Flaky tests: an explicit builder rule and a report-only `flaky-guard` sensor (#756)
+
+- **What changed:** `playbooks/builder.md` (step 4a) and `playbooks/test-engineer.md` now say a builder may not skip a flaky test, add a sleep, or retry until it passes: find the root cause, or quarantine with an issue link. Deleting a test to go green stays forbidden (Law 4): a builder removes a test only when the test itself is wrong or obsolete, with a visible `Test-integrity:` waiver line, and the test-engineer role never deletes a failing test. New `scripts/flaky-guard.mjs` reports added sleeps, skip markers and retry devices in test files and test-runner config (command-line retry devices only in `package.json`, Python runner config and CI workflows), reading only the added lines of a diff. A deliberate wait carries `flaky-guard: allow <reason>`; the waiver never covers a skip or a retry.
+- **Why:** The quarantine list handles known-red suites, but nothing addressed the moment an agent is tempted to paper over a flake, and the cheap moves teach the fleet to rerun instead of fix.
+- **Migration:** None. The sensor is report-only (exit 0 on findings) and is not wired into CI; `--strict` exists so it can be promoted after a baseline. No rule in `AGENTS.md` changed.
+
 ### review-evidence: register the `claude` and `codex` GitHub author logins
 `config/review-evidence.v1.json` now lists the GitHub user logins `claude` and `codex` with vendors `claude` and `codex` and role `author` only (the same author-only, no-app shape as the #779 `dependabot[bot]` and #459 `dmessing` entries; Mark authorized, 2026-12-06). These are the CLI/API author logins that appear on commits in Gibson #762 and #769, not the lane-bot or `chatgpt-codex-connector[bot]` App identities. Before, any head that included those logins failed closed as `identity-unresolved` before a reviewer could be considered.
 

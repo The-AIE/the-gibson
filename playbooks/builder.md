@@ -163,6 +163,31 @@ check is removed by this guidance; a machine selector needs separate validation.
 Or manual per target AGENTS.md gate commands. Pre-existing baseline failures are not
 yours to inherit or hide behind.
 
+### 4a. When a test flakes
+
+A flaky test is a bug to find, not noise to route around. Do **not** skip it, add a
+sleep, or rerun and retry until it passes: that teaches the fleet to rerun instead of
+fix. Find the root cause, fix it, and record the cause in the PR body. If you cannot,
+quarantine the suite with an issue link. Deleting a test to go green is forbidden (Law 4):
+remove a test only when the test itself is wrong or obsolete, and then with a visible
+`Test-integrity: removed <n> for <reason>` line in the PR body so the reviewer sees the
+removal and the reason. The test-engineer role never deletes a failing test
+([test-engineer.md](test-engineer.md) section 4). Quarantine: when the target is Gibson itself, use the
+`QUARANTINE` block in `scripts/tests/run-all.sh`; that block covers only Gibson's own
+suites, so in any other target use the quarantine that repo's test runner or
+`AGENTS.md` documents, with the same issue link. Deletion: the local gate in step 4
+runs before the PR exists and does not read the PR body, so give it the same line,
+`GIBSON_TEST_INTEGRITY_TEXT='Test-integrity: removed <n> for <reason>' <path-to-gibson>/scripts/gate.sh`
+(or `--waiver-text`). Before you push, check your own diff:
+
+```bash
+node <path-to-gibson>/scripts/flaky-guard.mjs --base origin/main
+```
+
+It reports added sleeps, skip markers and retry devices in test files. Findings are
+advisory today. A deliberate wait carries `flaky-guard: allow <reason>`; the waiver
+never covers a skip or a retry.
+
 ### 4b. Prove it before you say done (Law 8)
 
 ```bash

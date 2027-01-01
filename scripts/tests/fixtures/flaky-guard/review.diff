@@ -1,0 +1,85 @@
+diff --git a/tests/retry.test.ts b/tests/retry.test.ts
+--- a/tests/retry.test.ts
++++ b/tests/retry.test.ts
+@@ -0,0 +1,6 @@
++  retries: process.env.CI ? 2 : 0,
++it("x", { retry: 3 }, async () => {});
++this.retries(3);
++  retries: { runMode: 2 },
++  retries: 0,
++  retries: isCI ? 0 : 0,
+diff --git a/tests/skip.test.ts b/tests/skip.test.ts
+--- a/tests/skip.test.ts
++++ b/tests/skip.test.ts
+@@ -0,0 +1,5 @@
++it.skipIf(isCI)("x", () => {});
++this.skip();
++pending("later");
++test("x", { skip: process.env.CI }, () => {});
++test("y", { skip: false }, () => {});
+diff --git a/tests/sleep.test.js b/tests/sleep.test.js
+--- a/tests/sleep.test.js
++++ b/tests/sleep.test.js
+@@ -0,0 +1,13 @@
++setTimeout(() => {
++  done();
++}, 1000);
++await new Promise((r) => setTimeout(r, 0));
++setTimeout(tick, /* debounce ) */ 250);
++setTimeout(tick, /* ms, debounce */ 250);
++await setTimeout(500);
++sleep(1)
++delay(1000)
++setTimeout(() => {
++  record(value, 42);
++}, waitMs);
++setTimeout(tick, /* 250, */ wait);
+diff --git a/tests/test_async.py b/tests/test_async.py
+--- a/tests/test_async.py
++++ b/tests/test_async.py
+@@ -0,0 +1,2 @@
++    await asyncio.sleep(1)
++    sleep(2)
+diff --git a/tests/it.rs b/tests/it.rs
+--- a/tests/it.rs
++++ b/tests/it.rs
+@@ -0,0 +1 @@
++    thread::sleep(Duration::from_millis(50));
+diff --git a/tests/waive.test.js b/tests/waive.test.js
+--- a/tests/waive.test.js
++++ b/tests/waive.test.js
+@@ -1,2 +1,5 @@
+ // flaky-guard: allow waits for upstream debounce
+-await sleep(2500);
++await sleep(3000);
++// flaky-guard: allow flaky on the CI runner
++it.skip("renders", () => {});
++  retries: 3, // flaky-guard: allow flaky on the CI runner
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -0,0 +1,3 @@
++    "test": "jest --retries 2",
++    "pause": "sleep 5",
++    "retries": 3,
+diff --git a/pytest.ini b/pytest.ini
+--- a/pytest.ini
++++ b/pytest.ini
+@@ -0,0 +1 @@
++addopts = --reruns 3
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,2 @@
++      - run: pytest --reruns 3
++      - run: pip install --retries 5 -r requirements.txt
+diff --git a/.mocharc.json b/.mocharc.json
+--- a/.mocharc.json
++++ b/.mocharc.json
+@@ -0,0 +1 @@
++  "retries": 2
+diff --git a/vite.config.ts b/vite.config.ts
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -0,0 +1 @@
++  test: { retry: 3 },
