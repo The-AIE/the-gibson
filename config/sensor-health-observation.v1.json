@@ -51,6 +51,12 @@
       "windowDays": 365
     },
     {
+      "path": "dynamic/dependabot/dependabot-updates",
+      "mode": "freshness",
+      "events": ["dynamic"],
+      "windowDays": 45
+    },
+    {
       "path": "dynamic/pages/pages-build-deployment",
       "mode": "freshness",
       "events": ["dynamic"],

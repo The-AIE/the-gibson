@@ -131,6 +131,7 @@ const WFS = [
   { id: 7, name: "Drain ratchet", path: DRAIN_PATH, state: "active" },
   { id: 8, name: "review-ready", path: REVIEW_READY_PATH, state: "active" },
   { id: 9, name: "gibson-eval-gate", path: EVAL_PATH, state: "active" },
+  { id: 10, name: "Dependabot Updates", path: "dynamic/dependabot/dependabot-updates", state: "active" },
 ];
 function head(sha = HEAD, has_pages = true) {
   return [
@@ -196,7 +197,7 @@ function greenCoreHandlers(has_pages, workflows = WFS, { emptyPages = false } = 
       respond: () => res(200, { jobs: [job({ id: 77, name: "sensors" })] }),
     },
     {
-      match: (u) => /\/workflows\/[2-9]\/runs\?/.test(u),
+      match: (u) => /\/workflows\/(?:[2-9]|10)\/runs\?/.test(u),
       respond: (u) => {
         const id = Number(u.match(/workflows\/(\d+)/)[1]);
         if (emptyPages && id === 4) {
@@ -512,7 +513,7 @@ describe("matrix 10-13 audit integration", () => {
         respond: () => res(200, { jobs: [job({ id: 77, name: "sensors" })] }),
       },
       {
-        match: (u) => /\/workflows\/[2-9]\/runs\?/.test(u),
+        match: (u) => /\/workflows\/(?:[2-9]|10)\/runs\?/.test(u),
         respond: (u) => {
           const id = Number(u.match(/workflows\/(\d+)/)[1]);
           return res(200, {
@@ -763,7 +764,7 @@ describe("matrix 14 + mutations + fingerprint", () => {
     });
     assert.match(body, /Budget: requests=3 pages=2/);
     assert.match(body, /sensor-health-fingerprint/);
-    assert.equal(JSON.parse(readFileSync(join(ROOT, "config/sensor-health-observation.v1.json"), "utf8")).policies.length, 9);
+    assert.equal(JSON.parse(readFileSync(join(ROOT, "config/sensor-health-observation.v1.json"), "utf8")).policies.length, 10);
   });
 });
 describe("coordinator gap controls", () => {
@@ -837,8 +838,8 @@ describe("coordinator gap controls", () => {
     const result = await runSensorHealthAudit({
       token: "t",
       repository: "The-AIE/the-gibson",
-      // Five-workflow fixture: this test pins the run-page cap, not workflow-list paging.
-      registry: { ...reg(), policies: reg().policies.filter((p) => p.path !== RISK_PATH && p.path !== DRAIN_PATH && p.path !== REVIEW_READY_PATH && p.path !== EVAL_PATH) },
+      // Five-workflow fixture (Dependabot excluded too): this test pins the run-page cap, not workflow-list paging.
+      registry: { ...reg(), policies: reg().policies.filter((p) => p.path !== RISK_PATH && p.path !== DRAIN_PATH && p.path !== REVIEW_READY_PATH && p.path !== EVAL_PATH && p.path !== "dynamic/dependabot/dependabot-updates") },
       observationTime: OBS,
       runPageCap: 3,
       perPage: 2,
@@ -855,7 +856,7 @@ describe("coordinator gap controls", () => {
         if (/\/actions\/workflows\?/.test(u)) {
           const page = Number(new URL(u).searchParams.get("page") || 1);
           const pp = Number(new URL(u).searchParams.get("per_page") || 100);
-          return res(200, { workflows: WFS.filter((w) => w.path !== RISK_PATH && w.path !== DRAIN_PATH && w.path !== REVIEW_READY_PATH && w.path !== EVAL_PATH).slice((page - 1) * pp, page * pp) });
+          return res(200, { workflows: WFS.filter((w) => w.path !== RISK_PATH && w.path !== DRAIN_PATH && w.path !== REVIEW_READY_PATH && w.path !== EVAL_PATH && w.path !== "dynamic/dependabot/dependabot-updates").slice((page - 1) * pp, page * pp) });
         }
         if (/\/workflows\/2\/runs\?/.test(u)) {
           return res(200, {
@@ -869,7 +870,7 @@ describe("coordinator gap controls", () => {
           return res(200, { workflow_runs: [run({ id: 100, updated_at: "2026-08-30T11:00:00Z" })] });
         }
         if (/\/jobs/.test(u)) return res(200, { jobs: [job({ id: 1, name: "sensors" })] });
-        if (/\/workflows\/[3-9]\/runs\?/.test(u)) {
+        if (/\/workflows\/(?:[3-9]|10)\/runs\?/.test(u)) {
           const id = Number(u.match(/workflows\/(\d+)/)[1]);
           return res(200, {
             workflow_runs: [
